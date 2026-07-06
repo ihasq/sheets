@@ -21,13 +21,26 @@ This repository is implementing the maximum requirements in `pasted-text-1.txt` 
 - SpreadsheetML table metadata import/export through worksheet `tableParts`, table relationships, and `xl/tables/tableN.xml` parts.
 - Workbook date-system and calculation-setting import/export for `workbookPr`/`calcPr`, with manual mode deferring dependent recalculation until the Recalculate command.
 - SpreadsheetML stylesheet preservation and per-cell `s` style-index import/export, including styled blank cells.
+- SpreadsheetML cell style rendering for loaded `cellXfs` font/fill/border/number-format references, including solid fills, font color, bold, italic, underline, basic border lines, basic decimals, percent, currency, and date serial display in the SVG viewport.
+- Cell Format dialog for applying built-in number-format presets to the active cell, cloning existing `cellXfs` entries so loaded font, fill, and border choices are retained while the new `styleId` round-trips through saved `.xlsx` files.
 - SpreadsheetML worksheet `autoFilter` range import/export.
 - SpreadsheetML conditional-formatting block import/export, preserving `sqref`, attributes, and child rule XML.
 - SpreadsheetML worksheet data-validation rule import/export, preserving `sqref`, attributes, and `formula1`/`formula2` bodies.
+- Data Validation dialog for active-cell list validation, with list values enforced on direct edits and paste before history is recorded, and saved back through SpreadsheetML `dataValidations`.
 - SpreadsheetML workbook and sheet protection metadata import/export for `workbookProtection` and `sheetProtection` attributes.
+- Review-ribbon sheet protection controls for protecting/unprotecting the active sheet, with protected sheets rejecting user edits through the shared cell-edit path and round-tripping `sheetProtection` in saved `.xlsx` files.
 - Unsupported Open XML part preservation for non-regenerated ZIP parts, plus content-type and workbook/package relationship carry-forward for preserved parts such as `vbaProject.bin`.
 - SpreadsheetML row height, column width, hidden rows/columns, merged-cell ranges, and frozen pane metadata import/export.
 - SVG viewport layout now reflects row height, column width, hidden rows/columns, merged-cell spans, and model-defined freeze pane lines.
+- Find, replace, replace-all, and A1/sheet-qualified go-to commands in the side panel, with SVG search-match and active-match highlights.
+- Active-row and active-column layout controls for row height, column width, hide row, hide column, and unhide all, reflected in the SVG viewport.
+- Active-row and active-column insert/delete controls shift sparse cell values, row/column metadata, hidden rows/columns, notes, merged ranges, auto-filter ranges, and table ranges.
+- SVG cell context menu for active-cell row/column insert, delete, hide, freeze panes, and unfreeze panes commands.
+- SVG row headers, column headers, and corner header select full rows, full columns, and the full logical sheet while still rendering only visible cells.
+- Excel-style Fluent UI ribbon shell with Quick Access Toolbar, File/Home/Insert/Page Layout/Formulas/Data/Review/View/Developer tabs, grouped command panels, and a separate formula bar/name box row.
+- Layout controls can freeze panes above/left of the active cell and unfreeze panes, with the SVG viewport retaining frozen rows/columns while scrolling.
+- Selection, fill-handle, and spill-range decorations are clipped to the visible cell area so they do not remain as detached fixed overlays while scrolling.
+- Active-column filter, clear-filter, and used-range sort ascending/descending controls, reflected through SVG row visibility and reordered cell values.
 - SVG spill-range display now uses the formula anchor's actual materialized spill range.
 - Cell notes/comments with active-cell editing, diagnostics count, SVG corner indicators, and SpreadsheetML comment-part import/export.
 - Local Font Access API permission-gated metadata enumeration.
@@ -35,16 +48,23 @@ This repository is implementing the maximum requirements in `pasted-text-1.txt` 
 - Keyboard navigation for arrows, Shift+arrows, Ctrl/Cmd+arrows, Enter, Tab, F2, Delete/Backspace, Ctrl/Cmd+Z, and Ctrl/Cmd+Y.
 - Clipboard copy/cut/paste for plain text, TSV, and sanitized HTML tables, including internal HTML serialization for selected ranges.
 - Command-unit undo/redo for direct edits, paste/clear operations, and macro write batches.
-- Puppeteer smoke E2E for SVG grid rendering, formula-bar edits with dependent recalculation, R1C1 formula entry, IF/comparison and AND/NOT formula entry, and comment indicator updates.
+- Puppeteer smoke E2E for SVG grid rendering, Excel-style ribbon tab/command operation, cell-format dialog number-format save round-trip, Data-ribbon list validation enforcement and save round-trip, Review-ribbon sheet protection enforcement and save round-trip, formula-bar edits with dependent recalculation, R1C1 formula entry, IF/comparison and AND/NOT formula entry, and comment indicator updates.
 - Documentation of unsupported or partial areas.
 
 ## Partial or planned
 
-- The Open XML layer currently handles core workbook/sheet/shared-string/cell value and formula parts, workbook-level and sheet-scoped defined names, basic table metadata parts, stylesheet/style-index preservation, selected sheet layout metadata, worksheet auto-filter ranges, conditional-formatting rule XML, worksheet data-validation rules, workbook/sheet protection metadata, note comment XML parts, and preserves unsupported ZIP parts where possible. It does not yet semantically edit style records, table UI/structured references, conditional-formatting UI/rendering, filter criteria, data-validation UI/enforcement, protection UI/enforcement, drawing anchors, charts, threaded comments, or VBA projects.
+- The Open XML layer currently handles core workbook/sheet/shared-string/cell value and formula parts, workbook-level and sheet-scoped defined names, basic table metadata parts, stylesheet/style-index preservation, selected sheet layout metadata, worksheet auto-filter ranges, conditional-formatting rule XML, worksheet data-validation rules, workbook/sheet protection metadata, note comment XML parts, and preserves unsupported ZIP parts where possible. It does not yet semantically edit table UI/structured references, conditional-formatting UI/rendering, filter criteria, non-list data-validation types, passworded protection workflows, per-permission protection options, drawing anchors, charts, threaded comments, or VBA projects.
+- Style rendering currently resolves loaded `cellXfs` font, fill, basic border, and basic number-format references for SVG display, and the Cell Format dialog can apply built-in number formats. Complex Excel format sections/conditions/colors/fractions/scientific formats, full locale-aware date/time tokens, alignments, wrapping, indentation, rotation, shrink-to-fit, diagonal borders, theme/tint color resolution, rich text runs, and full font/fill/border editing remain planned.
 - Cell comments currently round-trip plain note text and authors through SpreadsheetML comment parts. VML note shape anchors, rich comment formatting, and threaded comment import/export remain planned.
 - Formula parsing supports common A1 references, absolute references, absolute/relative R1C1 references, sheet-qualified references, workbook and sheet-scoped defined names, ranges, arithmetic, comparisons, string literals, array constants, function calls, and a small logical/dynamic-array function subset. Unsupported formulas can remain loaded with cached values, but full Excel grammar, structured references, 3D references, localized formula names, legacy array formulas, and iterative circular calculation evaluation remain planned.
 - Macro sandboxing runs off the main thread and does not expose the application API except through capabilities, but browser workers still have their native globals. Production deployment must pair this with CSP and a stricter execution origin before untrusted macros are enabled.
 - Clipboard rich-format support currently preserves values and formulas as text. Full Excel border, merge, style, and internal rich object transfer remains planned.
+- Search and replace currently operate on materialized cell raw values. Full Excel find options such as display-value search, formatting search, comments, formulas-vs-values modes, workbook-scoped replace previews, and regex/wildcard variants remain planned.
+- Row/column layout controls currently apply through the ribbon, side panel, and cell context menu to the active row or column. Direct header drag resizing, header-specific context menus, grouped outline controls, and selective unhide commands remain planned.
+- Row/column insert and delete controls do not yet rewrite formula references, defined names, structured references, or full conditional-format/data-validation ranges with Excel-compatible semantics.
+- Selection supports cells, keyboard-extended ranges, row headers, column headers, and all-cells selection. Multiple disjoint ranges, drag selection handles, whole-row/whole-column copy optimization, and name-box range entry remain planned.
+- Freeze controls currently support Excel-style freeze panes at the active cell and unfreeze panes. Split panes, freeze-top-row/freeze-first-column shortcuts, and per-sheet view presets remain planned.
+- Sort and filter controls currently cover active-column contains filtering and used-range value sorting with the first used row treated as a header. Full Excel filter criteria menus, multi-column sort keys, sort-on-format/icon/color, and filtered-range-only sort semantics remain planned.
 - Local font raw byte access is intentionally not exposed to macros. Font metrics are not yet used for full Excel-compatible line breaking or print preview.
 - Performance profiling, broader keyboard/file/compatibility E2E suites, security fuzzing, and Excel golden compatibility suites are planned.
 

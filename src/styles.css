@@ -94,6 +94,15 @@ textarea {
   fill: #d7ebe1;
 }
 
+.selectableHeader {
+  cursor: pointer;
+}
+
+.selectableHeader:hover .headerCell,
+.cornerHeader.selectableHeader:hover {
+  fill: #e0f0e7;
+}
+
 .columnHeaders text,
 .rowHeaders text {
   fill: #334155;
@@ -106,7 +115,8 @@ textarea {
 }
 
 .selectedCell {
-  fill: #edf7f2;
+  fill: rgba(16, 124, 65, 0.1);
+  pointer-events: none;
 }
 
 .cellBorder {
@@ -114,6 +124,13 @@ textarea {
   stroke: #e5e7eb;
   stroke-width: 1;
   vector-effect: non-scaling-stroke;
+}
+
+.cellStyleBorder {
+  fill: none;
+  pointer-events: none;
+  vector-effect: non-scaling-stroke;
+  shape-rendering: crispEdges;
 }
 
 .mergedCell {
@@ -135,23 +152,39 @@ textarea {
   fill: #d13438;
 }
 
+.searchHighlight {
+  fill: rgba(255, 214, 10, 0.34);
+  stroke: #c98a00;
+  stroke-width: 1;
+  pointer-events: none;
+}
+
+.activeSearchHighlight {
+  fill: rgba(255, 185, 0, 0.48);
+  stroke: #7a4d00;
+  stroke-width: 1.5;
+}
+
 .activeCell {
   fill: transparent;
   stroke: #107c41;
   stroke-width: 2;
   vector-effect: non-scaling-stroke;
+  pointer-events: none;
 }
 
 .fillHandle {
   fill: #107c41;
   stroke: #ffffff;
   stroke-width: 1;
+  pointer-events: none;
 }
 
 .freezeLine {
-  stroke: #475569;
-  stroke-width: 2;
+  stroke: #94a3b8;
+  stroke-width: 1;
   vector-effect: non-scaling-stroke;
+  pointer-events: none;
 }
 
 .spillRange {
@@ -159,6 +192,7 @@ textarea {
   stroke: #7c3aed;
   stroke-dasharray: 5 4;
   stroke-width: 1.5;
+  pointer-events: none;
 }
 
 .cellEditor {
@@ -171,6 +205,36 @@ textarea {
   padding: 3px 6px;
   outline: none;
   box-shadow: 0 4px 14px rgba(15, 23, 42, 0.18);
+}
+
+.cellContextMenu {
+  position: fixed;
+  z-index: 20;
+  min-width: 188px;
+  padding: 4px;
+  border: 1px solid #d1d5db;
+  border-radius: 6px;
+  background: #ffffff;
+  box-shadow: 0 12px 28px rgba(15, 23, 42, 0.22);
+}
+
+.cellContextMenu button {
+  display: block;
+  width: 100%;
+  min-height: 30px;
+  padding: 5px 10px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: #111827;
+  text-align: left;
+  cursor: pointer;
+}
+
+.cellContextMenu button:hover,
+.cellContextMenu button:focus-visible {
+  background: #edf7f2;
+  outline: none;
 }
 
 .ariaGrid {

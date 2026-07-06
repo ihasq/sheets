@@ -20,9 +20,22 @@ const headless = process.env.PUPPETEER_HEADLESS === "true";
 const tests = [
   ["enforces the production content security policy", testContentSecurityPolicy],
   ["renders the SVG spreadsheet surface", testInitialRender],
+  ["switches Excel-style ribbon tabs and runs ribbon commands", testExcelRibbonTabs],
+  ["formats cells through the cell format dialog", testCellFormatDialog],
+  ["enforces list data validation from the Data ribbon", testDataValidationDialog],
+  ["protects sheets from the Review ribbon", testSheetProtectionControls],
   ["reports corrupt xlsx diagnostics without replacing the workbook", testCorruptXlsxOpen],
   ["keeps the SVG viewport visible while scrolling", testScrolledViewport],
+  ["renders frozen panes instead of a detached crosshair", testFrozenPaneViewport],
+  ["freezes and unfreezes panes from layout controls", testFreezePaneControls],
+  ["finds replaces and jumps with SVG highlights", testFindReplaceGoTo],
+  ["selects rows columns and all cells from SVG headers", testHeaderSelection],
+  ["inserts and deletes active rows and columns", testInsertDeleteControls],
+  ["opens a cell context menu for row and column commands", testCellContextMenu],
+  ["resizes hides and unhides rows and columns in SVG", testRowColumnLayoutControls],
+  ["filters and sorts active columns in SVG", testFilterAndSortControls],
   ["opens a multi-sheet xlsx and switches sheet tabs", testOpenMultiSheetXlsx],
+  ["renders SpreadsheetML cell styles in SVG", testStyledXlsxRendering],
   ["opens edits and saves xlsx to the existing file handle", testOpenEditSaveXlsx],
   ["falls back to save as when existing file permission is denied", testSaveAsAfterPermissionDenied],
   ["autosaves edits to IndexedDB without touching the source file", testAutosaveIndexedDb],
@@ -159,6 +172,54 @@ async function clickButtonByText(page, label) {
   }, label);
 }
 
+async function clickRibbonTab(page, label) {
+  await page.evaluate((text) => {
+    const tabLabel = (candidate) => {
+      const value = candidate.textContent?.trim() ?? "";
+      const midpoint = value.length / 2;
+      return value.length % 2 === 0 && value.slice(0, midpoint) === value.slice(midpoint) ? value.slice(0, midpoint) : value;
+    };
+    const tab = [...document.querySelectorAll("[role='tab']")].find((candidate) => tabLabel(candidate) === text);
+    if (!tab) {
+      const labels = [...document.querySelectorAll("[role='tab']")]
+        .map(tabLabel)
+        .filter(Boolean);
+      throw new Error(`Ribbon tab was not found: ${text}. Available tabs: ${labels.join(", ")}`);
+    }
+    tab.click();
+  }, label);
+  await page.waitForFunction(
+    (text) => document.querySelector("[role='tabpanel']")?.getAttribute("aria-label") === `${text} ribbon commands`,
+    {},
+    label,
+  );
+}
+
+async function clickMenuItemByText(page, label) {
+  await page.evaluate((text) => {
+    const item = [...document.querySelectorAll("[role='menu'] [role='menuitem']")].find((candidate) => candidate.textContent?.trim() === text);
+    if (!item) {
+      const labels = [...document.querySelectorAll("[role='menu'] [role='menuitem']")]
+        .map((candidate) => candidate.textContent?.trim() ?? "")
+        .filter(Boolean);
+      throw new Error(`Menu item was not found: ${text}. Available menu items: ${labels.join(", ")}`);
+    }
+    item.click();
+  }, label);
+}
+
+async function openContextMenuForActiveCell(page) {
+  const point = await page.$eval(".activeCell", (cell) => {
+    const rect = cell.getBoundingClientRect();
+    return {
+      x: rect.left + rect.width / 2,
+      y: rect.top + rect.height / 2,
+    };
+  });
+  await page.mouse.click(point.x, point.y, { button: "right" });
+  await page.waitForSelector("[role='menu']");
+}
+
 async function clickButtonByLabel(page, label) {
   await page.evaluate((text) => {
     const button = [...document.querySelectorAll("button")].find(
@@ -184,6 +245,28 @@ async function submitFormula(page, value) {
   await page.keyboard.type(value);
   await page.waitForFunction((expected) => document.querySelector("input[aria-label='Formula bar']")?.value === expected, {}, value);
   await clickButtonByText(page, "Enter");
+}
+
+async function fillInputByLabel(page, label, value) {
+  const selector = `input[aria-label='${label}']`;
+  await page.waitForSelector(selector);
+  await page.$eval(
+    selector,
+    (input, nextValue) => {
+      input.focus();
+      const descriptor = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value");
+      descriptor?.set?.call(input, nextValue);
+      input.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: nextValue }));
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    },
+    value,
+  );
+  await page.waitForFunction(
+    (selector, expected) => document.querySelector(selector)?.value === expected,
+    {},
+    selector,
+    value,
+  );
 }
 
 async function activeGridText(page) {
@@ -288,6 +371,183 @@ async function testInitialRender(page) {
   assert.ok(initialGrid.cellTexts.includes("3005"));
 }
 
+async function testExcelRibbonTabs(page) {
+  const homeRibbon = await page.evaluate(() => ({
+    tabs: [...document.querySelectorAll("[role='tab']")]
+      .map((tab) => {
+        const value = tab.textContent?.trim() ?? "";
+        const midpoint = value.length / 2;
+        return value.length % 2 === 0 && value.slice(0, midpoint) === value.slice(midpoint) ? value.slice(0, midpoint) : value;
+      })
+      .filter(Boolean),
+    panelLabel: document.querySelector("[role='tabpanel']")?.getAttribute("aria-label"),
+    groups: [...document.querySelectorAll("[role='tabpanel'] [aria-label$=' group']")].map((group) => group.getAttribute("aria-label")),
+    quickAccessLabels: [...document.querySelectorAll("[aria-label='Quick access toolbar'] button")]
+      .map((button) => button.getAttribute("aria-label") ?? button.textContent?.trim() ?? "")
+      .filter(Boolean),
+  }));
+  assert.deepEqual(homeRibbon.tabs, ["File", "Home", "Insert", "Page Layout", "Formulas", "Data", "Review", "View", "Developer"]);
+  assert.equal(homeRibbon.panelLabel, "Home ribbon commands");
+  assert.ok(homeRibbon.groups.includes("Clipboard group"));
+  assert.ok(homeRibbon.groups.includes("Cells group"));
+  assert.ok(homeRibbon.groups.includes("Editing group"));
+  assert.deepEqual(homeRibbon.quickAccessLabels, ["Open workbook", "Save workbook", "Undo", "Redo"]);
+
+  await fillInputByLabel(page, "Go to cell", "B2");
+  await clickButtonByText(page, "Go");
+  await page.waitForFunction(() => document.querySelector(".ariaGrid [role='gridcell']")?.textContent?.includes("B2 Costs"));
+
+  await clickRibbonTab(page, "Data");
+  const dataRibbon = await page.evaluate(() => ({
+    panelLabel: document.querySelector("[role='tabpanel']")?.getAttribute("aria-label"),
+    groups: [...document.querySelectorAll("[role='tabpanel'] [aria-label$=' group']")].map((group) => group.getAttribute("aria-label")),
+    buttons: [...document.querySelectorAll("[role='tabpanel'] button")].map((button) => button.textContent?.trim()).filter(Boolean),
+  }));
+  assert.equal(dataRibbon.panelLabel, "Data ribbon commands");
+  assert.deepEqual(dataRibbon.groups, ["Sort & Filter group", "Data Tools group"]);
+  assert.ok(dataRibbon.buttons.includes("Apply filter"));
+  assert.ok(dataRibbon.buttons.includes("Sort ascending"));
+  assert.ok(dataRibbon.buttons.includes("Sort descending"));
+  assert.ok(dataRibbon.buttons.includes("Data validation"));
+
+  await fillInputByLabel(page, "Ribbon filter text", "Costs");
+  await clickButtonByText(page, "Apply filter");
+  await page.waitForFunction(() => {
+    const rows = [...document.querySelectorAll(".rowHeaders text")].map((node) => node.textContent?.trim());
+    const texts = [...document.querySelectorAll(".cellText")].map((node) => node.textContent?.trim());
+    return rows.includes("2") && !rows.includes("3") && texts.includes("Costs") && !texts.includes("Pipeline");
+  });
+  assert.match(await page.$eval("footer", (footer) => footer.textContent ?? ""), /Filtered B by "Costs"/);
+
+  await clickRibbonTab(page, "View");
+  const viewRibbon = await page.evaluate(() => ({
+    panelLabel: document.querySelector("[role='tabpanel']")?.getAttribute("aria-label"),
+    groups: [...document.querySelectorAll("[role='tabpanel'] [aria-label$=' group']")].map((group) => group.getAttribute("aria-label")),
+    buttons: [...document.querySelectorAll("[role='tabpanel'] button")].map((button) => button.textContent?.trim()).filter(Boolean),
+  }));
+  assert.equal(viewRibbon.panelLabel, "View ribbon commands");
+  assert.ok(viewRibbon.groups.includes("Zoom group"));
+  assert.ok(viewRibbon.groups.includes("Window group"));
+  assert.ok(viewRibbon.buttons.includes("Freeze panes"));
+
+  await clickButtonByText(page, "Freeze panes");
+  await page.waitForFunction(() => document.querySelectorAll(".freezeLine").length === 2);
+  await clickButtonByText(page, "Unfreeze panes");
+  await page.waitForFunction(() => document.querySelectorAll(".freezeLine").length === 0);
+
+  await clickRibbonTab(page, "Developer");
+  const developerRibbon = await page.evaluate(() => ({
+    panelLabel: document.querySelector("[role='tabpanel']")?.getAttribute("aria-label"),
+    groups: [...document.querySelectorAll("[role='tabpanel'] [aria-label$=' group']")].map((group) => group.getAttribute("aria-label")),
+    buttons: [...document.querySelectorAll("[role='tabpanel'] button")].map((button) => button.textContent?.trim()).filter(Boolean),
+  }));
+  assert.equal(developerRibbon.panelLabel, "Developer ribbon commands");
+  assert.ok(developerRibbon.groups.includes("Code group"));
+  assert.ok(developerRibbon.groups.includes("Controls group"));
+  assert.ok(developerRibbon.buttons.includes("Run macro"));
+  assert.ok(developerRibbon.buttons.includes("Local fonts"));
+}
+
+async function testCellFormatDialog(page) {
+  await installSaveAsPicker(page, "formatted.xlsx");
+
+  await submitFormula(page, "0.125");
+  await waitForCellText(page, "0.125");
+  await clickButtonByText(page, "Format cells");
+  await page.waitForSelector("[aria-label='Format Cells dialog']");
+  await page.select("select[aria-label='Number format']", "percent");
+  await page.waitForFunction(() => document.querySelector("select[aria-label='Number format']")?.value === "percent");
+  await clickButtonByText(page, "Apply");
+  await waitForCellText(page, "12.50%");
+  assert.match(await page.$eval("footer", (footer) => footer.textContent ?? ""), /Applied Percentage format at A1/);
+
+  await submitFormula(page, "0.5");
+  await waitForCellText(page, "50.00%");
+
+  await clickRibbonTab(page, "File");
+  await clickButtonByLabel(page, "Save as");
+  await page.waitForFunction(
+    () => window.__savePickerCount === 1 && window.__savedWorkbookClosed === true && Array.isArray(window.__savedWorkbookWrites) && window.__savedWorkbookWrites.length > 0,
+  );
+
+  const bytes = await savedWorkbookBytes(page);
+  const zip = await JSZip.loadAsync(bytes);
+  const sheetXml = await zip.file("xl/worksheets/sheet1.xml").async("text");
+  const stylesXml = await zip.file("xl/styles.xml").async("text");
+  const a1Match = sheetXml.match(/<c r="A1" s="(\d+)"><v>0\.5<\/v><\/c>/);
+
+  assert.ok(a1Match, sheetXml);
+  assert.ok(Number(a1Match[1]) > 0);
+  assert.match(stylesXml, /numFmtId="10"/);
+  assert.match(stylesXml, /applyNumberFormat="1"/);
+}
+
+async function testDataValidationDialog(page) {
+  await installSaveAsPicker(page, "validated.xlsx");
+
+  await fillInputByLabel(page, "Go to cell", "C2");
+  await clickButtonByText(page, "Go");
+  await page.waitForFunction(() => document.querySelector(".ariaGrid [role='gridcell']")?.textContent === "C2 ");
+
+  await clickRibbonTab(page, "Data");
+  await clickButtonByText(page, "Data validation");
+  await page.waitForSelector("[aria-label='Data Validation dialog']");
+  await fillInputByLabel(page, "Validation list values", "Open,Closed");
+  await clickButtonByText(page, "Apply validation");
+  await page.waitForFunction(() => document.querySelector("footer")?.textContent?.includes("Data validation list set at C2"));
+
+  await submitFormula(page, "Open");
+  await page.waitForFunction(() => document.querySelector(".ariaGrid [role='gridcell']")?.textContent === "C2 Open");
+
+  await submitFormula(page, "Blocked");
+  await page.waitForFunction(() => document.querySelector("footer")?.textContent?.includes("Invalid value for C2. Choose: Open, Closed"));
+  assert.equal(await activeGridText(page), "C2 Open");
+  assert.equal(await formulaValue(page), "Open");
+
+  await clickRibbonTab(page, "File");
+  await clickButtonByLabel(page, "Save as");
+  await page.waitForFunction(
+    () => window.__savePickerCount === 1 && window.__savedWorkbookClosed === true && Array.isArray(window.__savedWorkbookWrites) && window.__savedWorkbookWrites.length > 0,
+  );
+
+  const bytes = await savedWorkbookBytes(page);
+  const zip = await JSZip.loadAsync(bytes);
+  const sheetXml = await zip.file("xl/worksheets/sheet1.xml").async("text");
+  assert.match(sheetXml, /<dataValidations count="1">/);
+  assert.match(sheetXml, /<dataValidation[^>]*sqref="C2(?::C2)?"[^>]*type="list"/);
+  assert.match(sheetXml, /<formula1>&quot;Open,Closed&quot;<\/formula1>/);
+}
+
+async function testSheetProtectionControls(page) {
+  await installSaveAsPicker(page, "protected.xlsx");
+
+  await clickRibbonTab(page, "Review");
+  await clickButtonByText(page, "Protect sheet");
+  await page.waitForFunction(() => document.querySelector("footer")?.textContent?.includes("Protected sheet Sheet1"));
+
+  await submitFormula(page, "999");
+  await page.waitForFunction(() => document.querySelector("footer")?.textContent?.includes("Sheet is protected. Unprotect Sheet1 before editing."));
+  assert.match(await activeGridText(page), /A1\s+1200/);
+  assert.equal(await formulaValue(page), "1200");
+
+  await clickRibbonTab(page, "File");
+  await clickButtonByLabel(page, "Save as");
+  await page.waitForFunction(
+    () => window.__savePickerCount === 1 && window.__savedWorkbookClosed === true && Array.isArray(window.__savedWorkbookWrites) && window.__savedWorkbookWrites.length > 0,
+  );
+  const bytes = await savedWorkbookBytes(page);
+  const zip = await JSZip.loadAsync(bytes);
+  const sheetXml = await zip.file("xl/worksheets/sheet1.xml").async("text");
+  assert.match(sheetXml, /<sheetProtection[^>]*sheet="1"/);
+
+  await clickRibbonTab(page, "Review");
+  await clickButtonByText(page, "Unprotect sheet");
+  await page.waitForFunction(() => document.querySelector("footer")?.textContent?.includes("Unprotected sheet Sheet1"));
+
+  await submitFormula(page, "999");
+  await page.waitForFunction(() => document.querySelector(".ariaGrid [role='gridcell']")?.textContent === "A1 999");
+}
+
 async function testCorruptXlsxOpen(page) {
   assert.match(await activeGridText(page), /A1\s+1200/);
   await installOpenWorkbookPicker(page, new TextEncoder().encode("not a valid zip archive"), "broken.xlsx");
@@ -336,6 +596,8 @@ async function testScrolledViewport(page) {
           hitSvg: Boolean(hit?.closest(".sheetSvg")),
           firstRow: Math.min(...rowLabels),
           columns: columnLabels,
+          activeCellCount: document.querySelectorAll(".activeCell").length,
+          fillHandleCount: document.querySelectorAll(".fillHandle").length,
         }
       : null;
   });
@@ -346,6 +608,356 @@ async function testScrolledViewport(page) {
   assert.equal(scrolled.hitSvg, true);
   assert.ok(scrolled.firstRow >= 25);
   assert.ok(scrolled.columns.includes("F"));
+  assert.equal(scrolled.activeCellCount, 0);
+  assert.equal(scrolled.fillHandleCount, 0);
+}
+
+async function testFrozenPaneViewport(page) {
+  await installOpenWorkbookPicker(page, await createFrozenPaneXlsxBytes(), "frozen-pane.xlsx");
+  await clickButtonByLabel(page, "Open workbook");
+  await waitForCellText(page, "Frozen corner");
+
+  await page.$eval(".sheetScroller", (scroller) => {
+    scroller.scrollTop = 696;
+    scroller.scrollLeft = 480;
+    scroller.dispatchEvent(new Event("scroll", { bubbles: true }));
+  });
+  await waitForCellText(page, "Body F30");
+
+  const frozen = await page.evaluate(() => {
+    const rowLabels = [...document.querySelectorAll(".rowHeaders text")].map((node) => Number(node.textContent));
+    const columnLabels = [...document.querySelectorAll(".columnHeaders text")].map((node) => node.textContent?.trim()).filter(Boolean);
+    const cellTexts = [...document.querySelectorAll(".cellText")].map((node) => node.textContent?.trim()).filter(Boolean);
+    const freezeLines = [...document.querySelectorAll(".freezeLine")].map((line) => {
+      const style = getComputedStyle(line);
+      return {
+        pointerEvents: style.pointerEvents,
+        stroke: style.stroke,
+        strokeWidth: style.strokeWidth,
+      };
+    });
+    return {
+      rowLabels,
+      columnLabels,
+      cellTexts,
+      freezeLines,
+    };
+  });
+
+  assert.ok(frozen.rowLabels.includes(1), "Frozen row header should remain visible after vertical scroll.");
+  assert.ok(frozen.rowLabels.includes(30), "Scrolled body row should render after vertical scroll.");
+  assert.ok(frozen.columnLabels.includes("A"), "Frozen column header should remain visible after horizontal scroll.");
+  assert.ok(frozen.columnLabels.includes("F"), "Scrolled body column should render after horizontal scroll.");
+  for (const text of ["Frozen corner", "Top F", "Side row 30", "Body F30"]) {
+    assert.ok(frozen.cellTexts.includes(text), `${text} should be visible in the frozen pane viewport.`);
+  }
+  assert.equal(frozen.freezeLines.length, 2);
+  for (const line of frozen.freezeLines) {
+    assert.equal(line.pointerEvents, "none");
+    assert.notEqual(line.stroke, "rgb(0, 0, 0)");
+    assert.equal(line.strokeWidth, "1px");
+  }
+}
+
+async function testFreezePaneControls(page) {
+  await fillInputByLabel(page, "Go to cell", "B2");
+  await clickButtonByText(page, "Go");
+  await page.waitForFunction(() => document.querySelector(".ariaGrid [role='gridcell']")?.textContent?.includes("B2 Costs"));
+
+  await clickButtonByText(page, "Freeze panes");
+  await page.waitForFunction(() => document.querySelectorAll(".freezeLine").length === 2);
+
+  await page.$eval(".sheetScroller", (scroller) => {
+    scroller.scrollTop = 720;
+    scroller.scrollLeft = 480;
+    scroller.dispatchEvent(new Event("scroll", { bubbles: true }));
+  });
+  await page.waitForFunction(() => {
+    const rowLabels = [...document.querySelectorAll(".rowHeaders text")].map((node) => Number(node.textContent));
+    const columnLabels = [...document.querySelectorAll(".columnHeaders text")].map((node) => node.textContent?.trim());
+    return rowLabels.includes(1) && rowLabels.some((row) => row >= 25) && columnLabels.includes("A") && columnLabels.includes("F");
+  });
+
+  const frozen = await page.evaluate(() => ({
+    rowLabels: [...document.querySelectorAll(".rowHeaders text")].map((node) => Number(node.textContent)),
+    columnLabels: [...document.querySelectorAll(".columnHeaders text")].map((node) => node.textContent?.trim()).filter(Boolean),
+    freezeLines: document.querySelectorAll(".freezeLine").length,
+    status: document.querySelector("footer")?.textContent ?? "",
+  }));
+  assert.equal(frozen.freezeLines, 2);
+  assert.equal(frozen.rowLabels.includes(1), true);
+  assert.equal(frozen.columnLabels.includes("A"), true);
+  assert.match(frozen.status, /Frozen panes above and left of B2/);
+
+  await clickButtonByText(page, "Unfreeze panes");
+  await page.waitForFunction(() => document.querySelectorAll(".freezeLine").length === 0);
+  assert.match(await page.$eval("footer", (footer) => footer.textContent ?? ""), /Unfrozen panes/);
+}
+
+async function testFindReplaceGoTo(page) {
+  await fillInputByLabel(page, "Find text", "Revenue");
+  await clickButtonByText(page, "Find");
+  await page.waitForFunction(() => document.querySelector(".ariaGrid [role='gridcell']")?.textContent?.includes("B1 Revenue"));
+  await page.waitForFunction(() => document.querySelectorAll(".searchHighlight").length >= 1);
+
+  const found = await page.evaluate(() => ({
+    active: document.querySelector(".ariaGrid [role='gridcell']")?.textContent ?? "",
+    nameBox: document.querySelector("input[aria-label='Name box']")?.value ?? "",
+    activeHighlights: document.querySelectorAll(".activeSearchHighlight").length,
+    summary: [...document.querySelectorAll("[aria-live='polite']")].map((node) => node.textContent ?? "").join(" "),
+  }));
+  assert.match(found.active, /B1\s+Revenue/);
+  assert.equal(found.nameBox, "B1");
+  assert.equal(found.activeHighlights, 1);
+  assert.match(found.summary, /1 of 1/);
+
+  await fillInputByLabel(page, "Replace with", "Bookings");
+  await clickButtonByText(page, "Replace");
+  await waitForCellText(page, "Bookings");
+  await page.waitForFunction(() => ![...document.querySelectorAll(".cellText")].some((node) => node.textContent?.trim() === "Revenue"));
+  await page.waitForFunction(() => [...document.querySelectorAll("[aria-live='polite']")].some((node) => node.textContent?.includes("0 matches")));
+
+  const replaced = await page.evaluate(() => ({
+    active: document.querySelector(".ariaGrid [role='gridcell']")?.textContent ?? "",
+    status: document.querySelector("footer")?.textContent ?? "",
+    highlights: document.querySelectorAll(".searchHighlight").length,
+  }));
+  assert.match(replaced.active, /B1\s+Bookings/);
+  assert.match(replaced.status, /Replaced Sheet1!B1/);
+  assert.equal(replaced.highlights, 0);
+
+  await fillInputByLabel(page, "Go to cell", "A5");
+  await clickButtonByText(page, "Go");
+  await page.waitForFunction(() => document.querySelector(".ariaGrid [role='gridcell']")?.textContent?.includes("A5 3005"));
+  assert.equal(await page.$eval("input[aria-label='Name box']", (input) => input.value), "A5");
+}
+
+async function testHeaderSelection(page) {
+  await page.evaluate(() => {
+    const columnB = [...document.querySelectorAll(".columnHeaders g")].find((group) => group.querySelector("text")?.textContent?.trim() === "B");
+    if (!columnB) {
+      throw new Error("Column B header was not found.");
+    }
+    columnB.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+  });
+  await page.waitForFunction(() => document.querySelector(".ariaGrid [role='gridcell']")?.textContent?.startsWith("B1"));
+  const columnSelection = await page.evaluate(() => ({
+    active: document.querySelector(".ariaGrid [role='gridcell']")?.textContent ?? "",
+    nameBox: document.querySelector("input[aria-label='Name box']")?.value ?? "",
+    selectedHeaders: [...document.querySelectorAll(".columnHeaders .selectedHeader")]
+      .map((rect) => rect.closest("g")?.querySelector("text")?.textContent?.trim())
+      .filter(Boolean),
+    selectedTexts: [...document.querySelectorAll(".selectedCell")]
+      .map((rect) => rect.nextElementSibling?.getAttribute("x"))
+      .filter(Boolean),
+    status: document.querySelector("footer")?.textContent ?? "",
+  }));
+  assert.match(columnSelection.active, /B1\s+Revenue/);
+  assert.equal(columnSelection.nameBox, "B1");
+  assert.deepEqual(columnSelection.selectedHeaders, ["B"]);
+  assert.ok(columnSelection.selectedTexts.length >= 3);
+  assert.match(columnSelection.status, /Selected column B/);
+
+  await page.evaluate(() => {
+    const row2 = [...document.querySelectorAll(".rowHeaders g")].find((group) => group.querySelector("text")?.textContent?.trim() === "2");
+    if (!row2) {
+      throw new Error("Row 2 header was not found.");
+    }
+    row2.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+  });
+  await page.waitForFunction(() => document.querySelector(".ariaGrid [role='gridcell']")?.textContent?.startsWith("A2"));
+  const rowSelection = await page.evaluate(() => ({
+    active: document.querySelector(".ariaGrid [role='gridcell']")?.textContent ?? "",
+    nameBox: document.querySelector("input[aria-label='Name box']")?.value ?? "",
+    selectedHeaders: [...document.querySelectorAll(".rowHeaders .selectedHeader")]
+      .map((rect) => rect.closest("g")?.querySelector("text")?.textContent?.trim())
+      .filter(Boolean),
+    selectedCells: document.querySelectorAll(".selectedCell").length,
+    status: document.querySelector("footer")?.textContent ?? "",
+  }));
+  assert.match(rowSelection.active, /A2\s+875/);
+  assert.equal(rowSelection.nameBox, "A2");
+  assert.deepEqual(rowSelection.selectedHeaders, ["2"]);
+  assert.ok(rowSelection.selectedCells >= 2);
+  assert.match(rowSelection.status, /Selected row 2/);
+
+  await page.evaluate(() => {
+    const corner = document.querySelector(".cornerHeader");
+    if (!corner) {
+      throw new Error("Corner header was not found.");
+    }
+    corner.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+  });
+  await page.waitForFunction(() => document.querySelector(".ariaGrid [role='gridcell']")?.textContent?.startsWith("A1"));
+  const allSelection = await page.evaluate(() => ({
+    active: document.querySelector(".ariaGrid [role='gridcell']")?.textContent ?? "",
+    selectedColumnHeaders: document.querySelectorAll(".columnHeaders .selectedHeader").length,
+    selectedRowHeaders: document.querySelectorAll(".rowHeaders .selectedHeader").length,
+    visibleColumns: document.querySelectorAll(".columnHeaders g").length,
+    visibleRows: document.querySelectorAll(".rowHeaders g").length,
+    selectedCells: document.querySelectorAll(".selectedCell").length,
+    status: document.querySelector("footer")?.textContent ?? "",
+  }));
+  assert.match(allSelection.active, /A1\s+1200/);
+  assert.equal(allSelection.selectedColumnHeaders, allSelection.visibleColumns);
+  assert.equal(allSelection.selectedRowHeaders, allSelection.visibleRows);
+  assert.ok(allSelection.selectedCells >= allSelection.visibleRows * Math.min(2, allSelection.visibleColumns));
+  assert.match(allSelection.status, /Selected all cells/);
+}
+
+async function testInsertDeleteControls(page) {
+  await fillInputByLabel(page, "Go to cell", "B2");
+  await clickButtonByText(page, "Go");
+  await page.waitForFunction(() => document.querySelector(".ariaGrid [role='gridcell']")?.textContent?.includes("B2 Costs"));
+
+  await clickButtonByText(page, "Insert row");
+  await page.waitForFunction(() => document.querySelector(".ariaGrid [role='gridcell']")?.textContent === "B2 ");
+  await fillInputByLabel(page, "Go to cell", "B3");
+  await clickButtonByText(page, "Go");
+  await page.waitForFunction(() => document.querySelector(".ariaGrid [role='gridcell']")?.textContent?.includes("B3 Costs"));
+
+  await fillInputByLabel(page, "Go to cell", "B2");
+  await clickButtonByText(page, "Go");
+  await clickButtonByText(page, "Delete row");
+  await page.waitForFunction(() => document.querySelector(".ariaGrid [role='gridcell']")?.textContent?.includes("B2 Costs"));
+  assert.match(await page.$eval("footer", (footer) => footer.textContent ?? ""), /Deleted row 2/);
+
+  await clickButtonByText(page, "Insert column");
+  await page.waitForFunction(() => document.querySelector(".ariaGrid [role='gridcell']")?.textContent === "B2 ");
+  await fillInputByLabel(page, "Go to cell", "C2");
+  await clickButtonByText(page, "Go");
+  await page.waitForFunction(() => document.querySelector(".ariaGrid [role='gridcell']")?.textContent?.includes("C2 Costs"));
+
+  await fillInputByLabel(page, "Go to cell", "B2");
+  await clickButtonByText(page, "Go");
+  await clickButtonByText(page, "Delete column");
+  await page.waitForFunction(() => document.querySelector(".ariaGrid [role='gridcell']")?.textContent?.includes("B2 Costs"));
+  assert.match(await page.$eval("footer", (footer) => footer.textContent ?? ""), /Deleted column B/);
+}
+
+async function testCellContextMenu(page) {
+  await fillInputByLabel(page, "Go to cell", "B2");
+  await clickButtonByText(page, "Go");
+  await page.waitForFunction(() => document.querySelector(".ariaGrid [role='gridcell']")?.textContent?.includes("B2 Costs"));
+
+  await openContextMenuForActiveCell(page);
+  await page.waitForFunction(() => document.querySelector("[role='menu']")?.getAttribute("aria-label") === "Cell menu for B2");
+  const menuItems = await page.evaluate(() => [...document.querySelectorAll("[role='menu'] [role='menuitem']")].map((item) => item.textContent?.trim()));
+  assert.deepEqual(menuItems, ["Insert row", "Delete row", "Insert column", "Delete column", "Hide row", "Hide column", "Freeze panes", "Unfreeze panes"]);
+
+  await clickMenuItemByText(page, "Insert column");
+  await page.waitForFunction(() => (document.querySelector(".ariaGrid [role='gridcell']")?.textContent ?? "").trim() === "B2");
+  assert.match(await page.$eval("footer", (footer) => footer.textContent ?? ""), /Inserted column B/);
+
+  await openContextMenuForActiveCell(page);
+  await clickMenuItemByText(page, "Delete column");
+  await page.waitForFunction(() => document.querySelector(".ariaGrid [role='gridcell']")?.textContent?.includes("B2 Costs"));
+  assert.match(await page.$eval("footer", (footer) => footer.textContent ?? ""), /Deleted column B/);
+
+  await openContextMenuForActiveCell(page);
+  await clickMenuItemByText(page, "Freeze panes");
+  await page.waitForFunction(() => document.querySelectorAll(".freezeLine").length === 2);
+  assert.match(await page.$eval("footer", (footer) => footer.textContent ?? ""), /Frozen panes above and left of B2/);
+
+  await openContextMenuForActiveCell(page);
+  await clickMenuItemByText(page, "Unfreeze panes");
+  await page.waitForFunction(() => document.querySelectorAll(".freezeLine").length === 0);
+  assert.match(await page.$eval("footer", (footer) => footer.textContent ?? ""), /Unfrozen panes/);
+}
+
+async function testRowColumnLayoutControls(page) {
+  await fillInputByLabel(page, "Go to cell", "B2");
+  await clickButtonByText(page, "Go");
+  await page.waitForFunction(() => document.querySelector(".ariaGrid [role='gridcell']")?.textContent?.includes("B2 Costs"));
+
+  await fillInputByLabel(page, "Column width", "160");
+  await clickButtonByText(page, "Apply column");
+  await page.waitForFunction(() => {
+    const group = [...document.querySelectorAll(".columnHeaders g")].find((candidate) => candidate.querySelector("text")?.textContent?.trim() === "B");
+    return group?.querySelector("rect")?.getAttribute("width") === "160";
+  });
+
+  await fillInputByLabel(page, "Row height", "44");
+  await clickButtonByText(page, "Apply row");
+  await page.waitForFunction(() => {
+    const group = [...document.querySelectorAll(".rowHeaders g")].find((candidate) => candidate.querySelector("text")?.textContent?.trim() === "2");
+    return group?.querySelector("rect")?.getAttribute("height") === "44";
+  });
+
+  const resized = await page.evaluate(() => ({
+    columnWidth: [...document.querySelectorAll(".columnHeaders g")]
+      .find((candidate) => candidate.querySelector("text")?.textContent?.trim() === "B")
+      ?.querySelector("rect")
+      ?.getAttribute("width"),
+    rowHeight: [...document.querySelectorAll(".rowHeaders g")]
+      .find((candidate) => candidate.querySelector("text")?.textContent?.trim() === "2")
+      ?.querySelector("rect")
+      ?.getAttribute("height"),
+    status: document.querySelector("footer")?.textContent ?? "",
+  }));
+  assert.equal(resized.columnWidth, "160");
+  assert.equal(resized.rowHeight, "44");
+  assert.match(resized.status, /Set row 2 height to 44px/);
+
+  await clickButtonByText(page, "Hide column");
+  await page.waitForFunction(() => document.querySelector("input[aria-label='Name box']")?.value === "C2");
+  const hiddenColumn = await page.evaluate(() => [...document.querySelectorAll(".columnHeaders text")].map((node) => node.textContent?.trim()).filter(Boolean));
+  assert.equal(hiddenColumn.includes("B"), false);
+  assert.equal(hiddenColumn.includes("C"), true);
+
+  await clickButtonByText(page, "Hide row");
+  await page.waitForFunction(() => document.querySelector("input[aria-label='Name box']")?.value === "C3");
+  const hiddenRow = await page.evaluate(() => [...document.querySelectorAll(".rowHeaders text")].map((node) => node.textContent?.trim()).filter(Boolean));
+  assert.equal(hiddenRow.includes("2"), false);
+  assert.equal(hiddenRow.includes("3"), true);
+
+  await clickButtonByText(page, "Unhide all");
+  await page.waitForFunction(() => {
+    const columns = [...document.querySelectorAll(".columnHeaders text")].map((node) => node.textContent?.trim());
+    const rows = [...document.querySelectorAll(".rowHeaders text")].map((node) => node.textContent?.trim());
+    return columns.includes("B") && rows.includes("2");
+  });
+}
+
+async function testFilterAndSortControls(page) {
+  await fillInputByLabel(page, "Go to cell", "B2");
+  await clickButtonByText(page, "Go");
+  await page.waitForFunction(() => document.querySelector(".ariaGrid [role='gridcell']")?.textContent?.includes("B2 Costs"));
+
+  await fillInputByLabel(page, "Filter text", "Costs");
+  await clickButtonByText(page, "Apply filter");
+  await page.waitForFunction(() => {
+    const rows = [...document.querySelectorAll(".rowHeaders text")].map((node) => node.textContent?.trim());
+    const texts = [...document.querySelectorAll(".cellText")].map((node) => node.textContent?.trim());
+    return rows.includes("2") && !rows.includes("3") && texts.includes("Costs") && !texts.includes("Pipeline");
+  });
+
+  const filtered = await page.evaluate(() => ({
+    rows: [...document.querySelectorAll(".rowHeaders text")].map((node) => node.textContent?.trim()).filter(Boolean),
+    texts: [...document.querySelectorAll(".cellText")].map((node) => node.textContent?.trim()).filter(Boolean),
+    status: document.querySelector("footer")?.textContent ?? "",
+  }));
+  assert.equal(filtered.rows.includes("2"), true);
+  assert.equal(filtered.rows.includes("3"), false);
+  assert.equal(filtered.texts.includes("Costs"), true);
+  assert.equal(filtered.texts.includes("Pipeline"), false);
+  assert.match(filtered.status, /Filtered B by "Costs"/);
+
+  await clickButtonByText(page, "Clear filter");
+  await page.waitForFunction(() => {
+    const rows = [...document.querySelectorAll(".rowHeaders text")].map((node) => node.textContent?.trim());
+    const texts = [...document.querySelectorAll(".cellText")].map((node) => node.textContent?.trim());
+    return rows.includes("3") && texts.includes("Pipeline");
+  });
+
+  await clickButtonByText(page, "Sort descending");
+  await page.waitForFunction(() => document.querySelector(".ariaGrid [role='gridcell']")?.textContent?.includes("B2 Total"));
+  await page.waitForFunction(() => [...document.querySelectorAll(".cellText")].map((node) => node.textContent?.trim()).includes("Total"));
+  assert.match(await activeGridText(page), /B2\s+Total/);
+
+  await clickButtonByText(page, "Sort ascending");
+  await page.waitForFunction(() => document.querySelector(".ariaGrid [role='gridcell']")?.textContent?.includes("B2 Costs"));
+  assert.match(await activeGridText(page), /B2\s+Costs/);
 }
 
 async function testOpenMultiSheetXlsx(page) {
@@ -376,6 +988,71 @@ async function testOpenMultiSheetXlsx(page) {
   await waitForCellText(page, "First sheet value");
   await page.waitForFunction(() => document.querySelector(".sheetTab[aria-current='page']")?.textContent?.trim() === "Sheet1");
   assert.match(await activeGridText(page), /A1\s+First sheet value/);
+}
+
+async function testStyledXlsxRendering(page) {
+  await installOpenWorkbookPicker(page, await createStyledXlsxBytes(), "styled.xlsx");
+  await clickButtonByLabel(page, "Open workbook");
+  await waitForCellText(page, "Styled title");
+
+  const rendered = await page.evaluate(() => {
+    function cellStyleFor(label) {
+      const group = [...document.querySelectorAll(".sheetSvg g")].find((candidate) =>
+        [...candidate.children].some((child) => child.classList?.contains("cellText") && child.textContent?.trim() === label),
+      );
+      const fill = group?.querySelector(".cellFill");
+      const text = group?.querySelector(".cellText");
+      if (!fill || !text) {
+        return null;
+      }
+      const fillStyle = getComputedStyle(fill);
+      const textStyle = getComputedStyle(text);
+      return {
+        fill: fillStyle.fill,
+        textFill: textStyle.fill,
+        fontWeight: textStyle.fontWeight,
+        fontStyle: textStyle.fontStyle,
+        textDecorationLine: textStyle.textDecorationLine,
+        borderLines: [...group.querySelectorAll(".cellStyleBorder")].map((line) => {
+          const lineStyle = getComputedStyle(line);
+          return {
+            stroke: lineStyle.stroke,
+            strokeWidth: lineStyle.strokeWidth,
+          };
+        }),
+      };
+    }
+
+    return {
+      title: cellStyleFor("Styled title"),
+      fillOnly: cellStyleFor("Fill only"),
+      fontOnly: cellStyleFor("Font only"),
+      bordered: cellStyleFor("Bordered"),
+      texts: [...document.querySelectorAll(".cellText")].map((node) => node.textContent?.trim()).filter(Boolean),
+    };
+  });
+
+  assert.ok(rendered.title);
+  assert.equal(rendered.title.fill, "rgb(255, 242, 204)");
+  assert.equal(rendered.title.textFill, "rgb(21, 96, 130)");
+  assert.match(rendered.title.fontWeight, /^(700|bold)$/);
+  assert.equal(rendered.title.fontStyle, "italic");
+  assert.equal(rendered.title.textDecorationLine, "underline");
+
+  assert.ok(rendered.fillOnly);
+  assert.equal(rendered.fillOnly.fill, "rgb(255, 242, 204)");
+
+  assert.ok(rendered.fontOnly);
+  assert.equal(rendered.fontOnly.textFill, "rgb(21, 96, 130)");
+  assert.match(rendered.fontOnly.fontWeight, /^(700|bold)$/);
+  assert.ok(rendered.texts.includes("12.50%"));
+  assert.ok(rendered.texts.includes("1/1/23"));
+  assert.ok(rendered.texts.includes("$1,234.50"));
+
+  assert.ok(rendered.bordered);
+  assert.equal(rendered.bordered.borderLines.length, 4);
+  assert.ok(rendered.bordered.borderLines.every((line) => line.stroke === "rgb(21, 96, 130)"));
+  assert.ok(rendered.bordered.borderLines.every((line) => line.strokeWidth === "2px"));
 }
 
 async function testOpenEditSaveXlsx(page) {
@@ -616,6 +1293,38 @@ async function installOpenWorkbookPicker(page, bytes, fileName = "multi-sheet.xl
   }, Array.from(bytes), fileName);
 }
 
+async function installSaveAsPicker(page, fileName = "saved.xlsx") {
+  await page.evaluate((name) => {
+    window.__savePickerCount = 0;
+    window.__savedWorkbookWrites = [];
+    window.__savedWorkbookClosed = false;
+    Object.defineProperty(window, "showSaveFilePicker", {
+      configurable: true,
+      value: async () => {
+        window.__savePickerCount += 1;
+        return {
+          name,
+          kind: "file",
+          getFile: async () =>
+            new File([], name, {
+              type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            }),
+          createWritable: async () => ({
+            write: async (chunk) => {
+              window.__savedWorkbookWrites.push(chunk);
+            },
+            close: async () => {
+              window.__savedWorkbookClosed = true;
+            },
+          }),
+          queryPermission: async () => "granted",
+          requestPermission: async () => "granted",
+        };
+      },
+    });
+  }, fileName);
+}
+
 async function installDeniedSaveAsScenario(page, bytes) {
   await page.evaluate((fileBytes) => {
     const data = new Uint8Array(fileBytes);
@@ -743,6 +1452,10 @@ async function installFileSystemSentinels(page) {
 }
 
 async function readSavedWorkbook(page) {
+  return readWorkbookCells(await savedWorkbookBytes(page));
+}
+
+async function savedWorkbookBytes(page) {
   const savedBytes = await page.evaluate(async () => {
     const chunks = window.__savedWorkbookWrites.map((chunk) => {
       if (chunk && typeof chunk === "object" && "data" in chunk) {
@@ -753,7 +1466,7 @@ async function readSavedWorkbook(page) {
     const blob = new Blob(chunks);
     return Array.from(new Uint8Array(await blob.arrayBuffer()));
   });
-  return readWorkbookCells(Uint8Array.from(savedBytes));
+  return Uint8Array.from(savedBytes);
 }
 
 async function installLocalFonts(page, fonts) {
@@ -845,6 +1558,31 @@ async function createMultiSheetXlsxBytes() {
   return zip.generateAsync({ type: "uint8array" });
 }
 
+async function createFrozenPaneXlsxBytes() {
+  const zip = new JSZip();
+  zip.file("[Content_Types].xml", contentTypesXml());
+  zip.folder("_rels")?.file(".rels", packageRelsXml());
+  zip.folder("xl")?.file("workbook.xml", workbookXml());
+  zip.folder("xl")?.folder("_rels")?.file("workbook.xml.rels", workbookRelsXml());
+  zip.folder("xl")?.file("sharedStrings.xml", sharedStringsXml(["Frozen corner", "Top F", "Side row 30", "Body F30"]));
+  zip.folder("xl")?.folder("worksheets")?.file("sheet1.xml", frozenPaneWorksheetXml());
+  zip.folder("xl")?.folder("worksheets")?.file("sheet2.xml", worksheetXml(0, 1, 41));
+  return zip.generateAsync({ type: "uint8array" });
+}
+
+async function createStyledXlsxBytes() {
+  const zip = new JSZip();
+  zip.file("[Content_Types].xml", styledContentTypesXml());
+  zip.folder("_rels")?.file(".rels", packageRelsXml());
+  zip.folder("xl")?.file("workbook.xml", workbookXml());
+  zip.folder("xl")?.folder("_rels")?.file("workbook.xml.rels", styledWorkbookRelsXml());
+  zip.folder("xl")?.file("styles.xml", styledStylesXml());
+  zip.folder("xl")?.file("sharedStrings.xml", sharedStringsXml(["Styled title", "Fill only", "Font only", "Plain", "Bordered"]));
+  zip.folder("xl")?.folder("worksheets")?.file("sheet1.xml", styledWorksheetXml());
+  zip.folder("xl")?.folder("worksheets")?.file("sheet2.xml", worksheetXml(0, 1, 41));
+  return zip.generateAsync({ type: "uint8array" });
+}
+
 function contentTypesXml() {
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
@@ -853,6 +1591,19 @@ function contentTypesXml() {
   <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
   <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
   <Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+  <Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/>
+</Types>`;
+}
+
+function styledContentTypesXml() {
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+  <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+  <Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+  <Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>
   <Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/>
 </Types>`;
 }
@@ -883,6 +1634,16 @@ function workbookRelsXml() {
 </Relationships>`;
 }
 
+function styledWorkbookRelsXml() {
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/>
+  <Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings" Target="sharedStrings.xml"/>
+  <Relationship Id="rId4" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+</Relationships>`;
+}
+
 function sharedStringsXml(values) {
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="${values.length}" uniqueCount="${values.length}">
@@ -904,6 +1665,90 @@ function worksheetXml(primaryStringIndex, secondaryStringIndex, numberValue) {
     </row>
   </sheetData>
 </worksheet>`;
+}
+
+function frozenPaneWorksheetXml() {
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <dimension ref="A1:F30"/>
+  <sheetViews>
+    <sheetView workbookViewId="0">
+      <pane xSplit="1" ySplit="1" topLeftCell="B2" activePane="bottomRight" state="frozen"/>
+    </sheetView>
+  </sheetViews>
+  <sheetData>
+    <row r="1">
+      <c r="A1" t="s"><v>0</v></c>
+      <c r="F1" t="s"><v>1</v></c>
+    </row>
+    <row r="30">
+      <c r="A30" t="s"><v>2</v></c>
+      <c r="F30" t="s"><v>3</v></c>
+    </row>
+  </sheetData>
+</worksheet>`;
+}
+
+function styledWorksheetXml() {
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <dimension ref="A1:B4"/>
+  <sheetData>
+    <row r="1">
+      <c r="A1" s="2" t="s"><v>0</v></c>
+      <c r="B1" s="3" t="s"><v>1</v></c>
+    </row>
+    <row r="2">
+      <c r="A2" s="1" t="s"><v>2</v></c>
+      <c r="B2" t="s"><v>3</v></c>
+    </row>
+    <row r="3">
+      <c r="A3" s="4"><v>0.125</v></c>
+      <c r="B3" s="5"><v>44927</v></c>
+    </row>
+    <row r="4">
+      <c r="A4" s="6"><v>1234.5</v></c>
+      <c r="B4" s="7" t="s"><v>4</v></c>
+    </row>
+  </sheetData>
+</worksheet>`;
+}
+
+function styledStylesXml() {
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <numFmts count="1">
+    <numFmt numFmtId="165" formatCode="$#,##0.00"/>
+  </numFmts>
+  <fonts count="2">
+    <font><sz val="11"/><name val="Aptos"/></font>
+    <font><b/><i/><u/><color rgb="FF156082"/><sz val="11"/><name val="Aptos"/></font>
+  </fonts>
+  <fills count="2">
+    <fill><patternFill patternType="none"/></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FFFFF2CC"/><bgColor indexed="64"/></patternFill></fill>
+  </fills>
+  <borders count="2">
+    <border/>
+    <border>
+      <left style="medium"><color rgb="FF156082"/></left>
+      <right style="medium"><color rgb="FF156082"/></right>
+      <top style="medium"><color rgb="FF156082"/></top>
+      <bottom style="medium"><color rgb="FF156082"/></bottom>
+    </border>
+  </borders>
+  <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+  <cellXfs count="8">
+    <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
+    <xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/>
+    <xf numFmtId="0" fontId="1" fillId="1" borderId="0" xfId="0" applyFont="1" applyFill="1"/>
+    <xf numFmtId="0" fontId="0" fillId="1" borderId="0" xfId="0" applyFill="1"/>
+    <xf numFmtId="10" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>
+    <xf numFmtId="14" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>
+    <xf numFmtId="165" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>
+    <xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1"/>
+  </cellXfs>
+</styleSheet>`;
 }
 
 function escapeXml(value) {
