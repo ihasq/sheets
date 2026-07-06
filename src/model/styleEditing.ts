@@ -7,6 +7,17 @@ export type NumberFormatPresetDefinition = {
   displayCode: string;
 };
 
+export type DifferentialFormatDefinition = {
+  fillColor?: string;
+  textColor?: string;
+};
+
+export type CellAlignmentDefinition = {
+  horizontal?: "left" | "center" | "right";
+  vertical?: "top" | "middle" | "bottom";
+  wrapText?: boolean;
+};
+
 export const numberFormatPresets: NumberFormatPresetDefinition[] = [
   { id: "general", label: "General", numFmtId: "0", displayCode: "General" },
   { id: "number", label: "Number", numFmtId: "2", displayCode: "0.00" },
@@ -35,7 +46,7 @@ export function appendNumberFormatStyle(
     cellXfs.appendChild(baseXf);
   }
 
-  const nextXf = baseXf.cloneNode(false) as Element;
+  const nextXf = baseXf.cloneNode(true) as Element;
   normalizeXf(nextXf);
   nextXf.setAttribute("numFmtId", preset.numFmtId);
   if (preset.numFmtId === "0") {
@@ -59,6 +70,65 @@ export function appendNumberFormatStyle(
     sourceXml: new XMLSerializer().serializeToString(doc),
     styleId: String(children(cellXfs, "xf").length - 1),
     preset,
+  };
+}
+
+export function appendDifferentialFormat(
+  sourceXml: string | undefined,
+  definition: DifferentialFormatDefinition,
+): { sourceXml: string; dxfId: string } {
+  const doc = parseStylesheetXml(sourceXml);
+  const styleSheet = doc.documentElement;
+  const dxfs = ensureChild(styleSheet, "dxfs");
+  const dxf = createDifferentialFormatElement(doc, definition);
+  const existingIndex = children(dxfs, "dxf").findIndex((candidate) => elementKey(candidate) === elementKey(dxf));
+  if (existingIndex >= 0) {
+    return {
+      sourceXml: new XMLSerializer().serializeToString(doc),
+      dxfId: String(existingIndex),
+    };
+  }
+
+  dxfs.appendChild(dxf);
+  dxfs.setAttribute("count", String(children(dxfs, "dxf").length));
+  return {
+    sourceXml: new XMLSerializer().serializeToString(doc),
+    dxfId: String(children(dxfs, "dxf").length - 1),
+  };
+}
+
+export function appendAlignmentStyle(
+  sourceXml: string | undefined,
+  baseStyleId: string | undefined,
+  alignment: CellAlignmentDefinition,
+): { sourceXml: string; styleId: string } {
+  const doc = parseStylesheetXml(sourceXml);
+  const styleSheet = doc.documentElement;
+  const cellXfs = ensureChild(styleSheet, "cellXfs");
+  const xfs = children(cellXfs, "xf");
+  const baseIndex = baseStyleId && /^\d+$/.test(baseStyleId) ? Number(baseStyleId) : 0;
+  const baseXf = xfs[baseIndex] ?? xfs[0] ?? createDefaultXf(doc);
+  if (xfs.length === 0) {
+    cellXfs.appendChild(baseXf);
+  }
+
+  const nextXf = baseXf.cloneNode(true) as Element;
+  normalizeXf(nextXf);
+  applyAlignment(nextXf, alignment);
+
+  const existingIndex = findEquivalentXf(xfs, nextXf);
+  if (existingIndex >= 0) {
+    return {
+      sourceXml: new XMLSerializer().serializeToString(doc),
+      styleId: String(existingIndex),
+    };
+  }
+
+  cellXfs.appendChild(nextXf);
+  cellXfs.setAttribute("count", String(children(cellXfs, "xf").length));
+  return {
+    sourceXml: new XMLSerializer().serializeToString(doc),
+    styleId: String(children(cellXfs, "xf").length - 1),
   };
 }
 
@@ -131,6 +201,34 @@ function ensureBaseCollections(styleSheet: Element): void {
     cellStyles.appendChild(cellStyle);
   }
   cellStyles.setAttribute("count", String(children(cellStyles, "cellStyle").length));
+
+  const dxfs = ensureChild(styleSheet, "dxfs");
+  dxfs.setAttribute("count", String(children(dxfs, "dxf").length));
+}
+
+function createDifferentialFormatElement(doc: Document, definition: DifferentialFormatDefinition): Element {
+  const dxf = doc.createElementNS(SPREADSHEET_NS, "dxf");
+  const textColor = cssColorToArgb(definition.textColor);
+  if (textColor) {
+    const font = doc.createElementNS(SPREADSHEET_NS, "font");
+    const color = doc.createElementNS(SPREADSHEET_NS, "color");
+    color.setAttribute("rgb", textColor);
+    font.appendChild(color);
+    dxf.appendChild(font);
+  }
+
+  const fillColor = cssColorToArgb(definition.fillColor);
+  if (fillColor) {
+    const fill = doc.createElementNS(SPREADSHEET_NS, "fill");
+    const patternFill = doc.createElementNS(SPREADSHEET_NS, "patternFill");
+    patternFill.setAttribute("patternType", "solid");
+    const fgColor = doc.createElementNS(SPREADSHEET_NS, "fgColor");
+    fgColor.setAttribute("rgb", fillColor);
+    patternFill.appendChild(fgColor);
+    fill.appendChild(patternFill);
+    dxf.appendChild(fill);
+  }
+  return dxf;
 }
 
 function createDefaultXf(doc: Document): Element {
@@ -157,6 +255,29 @@ function normalizeXf(xf: Element): void {
   }
 }
 
+function applyAlignment(xf: Element, definition: CellAlignmentDefinition): void {
+  const alignment = ensureChild(xf, "alignment");
+  if (definition.horizontal) {
+    alignment.setAttribute("horizontal", definition.horizontal);
+  }
+  if (definition.vertical) {
+    alignment.setAttribute("vertical", definition.vertical === "middle" ? "center" : definition.vertical);
+  }
+  if (definition.wrapText !== undefined) {
+    if (definition.wrapText) {
+      alignment.setAttribute("wrapText", "1");
+    } else {
+      alignment.removeAttribute("wrapText");
+    }
+  }
+  if (alignment.attributes.length === 0) {
+    alignment.remove();
+    xf.removeAttribute("applyAlignment");
+    return;
+  }
+  xf.setAttribute("applyAlignment", "1");
+}
+
 function ensureChild(parent: Element, localName: string): Element {
   const existing = children(parent, localName)[0];
   if (existing) {
@@ -172,8 +293,8 @@ function children(parent: Element | null | undefined, localName: string): Elemen
 }
 
 function findEquivalentXf(xfs: Element[], expected: Element): number {
-  const expectedAttributes = attributesKey(expected);
-  return xfs.findIndex((xf) => attributesKey(xf) === expectedAttributes);
+  const expectedKey = elementKey(expected);
+  return xfs.findIndex((xf) => elementKey(xf) === expectedKey);
 }
 
 function attributesKey(element: Element): string {
@@ -182,4 +303,14 @@ function attributesKey(element: Element): string {
     .sort(([left], [right]) => left.localeCompare(right))
     .map(([name, value]) => `${name}=${value}`)
     .join("|");
+}
+
+function elementKey(element: Element): string {
+  const childrenKey = [...element.children].map(elementKey).join("");
+  return `${element.localName}[${attributesKey(element)}]${childrenKey}`;
+}
+
+function cssColorToArgb(color?: string): string | undefined {
+  const match = /^#?([\da-f]{6})$/i.exec(color ?? "");
+  return match ? `FF${match[1].toUpperCase()}` : undefined;
 }

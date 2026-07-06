@@ -1,14 +1,31 @@
 import { evaluateFormulaAst } from "../formula/evaluator";
 import { parseFormula } from "../formula/parser";
-import { cellKey, localCellKey, parseA1Reference, toA1 } from "../model/addresses";
+import { cellKey, localCellKey, normalizeRange, parseA1Reference, toA1 } from "../model/addresses";
 import {
+  conditionalFormattingSummaryForCell,
+  createGreaterThanConditionalFormattingRule,
+  matchingConditionalFormatForCell,
+  nextConditionalFormattingPriority,
+  removeConditionalFormattingForCell,
+  type ConditionalFormattingSummary,
+} from "../model/conditionalFormatting";
+import {
+  createNumberBetweenDataValidationRule,
   createListDataValidationRule,
-  listValidationForCell,
+  type DataValidationSummary,
   removeValidationForCell,
   validateCellInput,
+  validationSummaryForCell,
+  type NumberValidationKind,
 } from "../model/dataValidation";
-import { appendNumberFormatStyle, type NumberFormatPreset } from "../model/styleEditing";
-import { createCellStyleResolver, formatCellDisplay, type ResolvedCellStyle } from "../model/styleResolver";
+import { appendAlignmentStyle, appendDifferentialFormat, appendNumberFormatStyle, type CellAlignmentDefinition, type NumberFormatPreset } from "../model/styleEditing";
+import {
+  createCellStyleResolver,
+  createDifferentialStyleResolver,
+  formatCellDisplay,
+  mergeResolvedCellStyles,
+  type ResolvedCellStyle,
+} from "../model/styleResolver";
 import {
   type CellRange,
   type CellComment,
@@ -131,11 +148,8 @@ export type WorkbookSnapshot = {
   formulaText: string;
   activeCellStyle?: ResolvedCellStyle;
   activeCellStyleId?: string;
-  activeDataValidation?: {
-    type: "list";
-    values: string[];
-    formula1?: string;
-  };
+  activeDataValidation?: DataValidationSummary;
+  activeConditionalFormat?: ConditionalFormattingSummary;
   activeSheetProtected: boolean;
   activeComment?: CellComment;
   statusText: string;
@@ -158,6 +172,17 @@ export type WorkbookSnapshot = {
     columnWidth: number;
     rowHidden: boolean;
     columnHidden: boolean;
+  };
+  pageSetup: {
+    orientation: "portrait" | "landscape";
+    paperSize: "letter" | "a4";
+    margins: "normal" | "narrow" | "wide" | "custom";
+    printGridLines: boolean;
+  };
+  calculation: {
+    mode: WorkbookModel["calculationSettings"]["mode"];
+    iterative: boolean;
+    maxIterations: number;
   };
   search: {
     query: string;
@@ -419,6 +444,7 @@ export class WorkbookStore {
     const visibleRowsByNumber = new Map(visibleRows.map((row) => [row.row, row]));
     const visibleColumnsByNumber = new Map(visibleColumns.map((column) => [column.col, column]));
     const resolveCellStyle = createCellStyleResolver(this.workbook.styles[0]?.sourceXml);
+    const resolveDxfStyle = createDifferentialStyleResolver(this.workbook.styles[0]?.sourceXml);
     const merges = buildMergeLookup(sheet.mergedCells);
     const comments = buildCommentLookup(sheet.comments);
     const searchMatchKeys = new Set(
@@ -433,7 +459,12 @@ export class WorkbookStore {
     const activeCol = this.selection.active.sheetId === sheet.id ? this.selection.active.col : 1;
     const activeRecord = sheet.cells.get(localCellKey(activeRow, activeCol));
     const activeCellStyle = resolveCellStyle(activeRecord?.styleId);
-    const activeValidation = listValidationForCell(sheet.dataValidation, { sheetId: sheet.id, row: activeRow, col: activeCol });
+    const activeValidation = validationSummaryForCell(sheet.dataValidation, { sheetId: sheet.id, row: activeRow, col: activeCol });
+    const activeConditionalFormat = conditionalFormattingSummaryForCell(sheet.conditionalFormatting, {
+      sheetId: sheet.id,
+      row: activeRow,
+      col: activeCol,
+    });
 
     for (const column of visibleColumns) {
       columnHeaders.push({
@@ -465,7 +496,11 @@ export class WorkbookStore {
         const key = localCellKey(row, col);
         const raw = record?.raw ?? "";
         const value = record?.value ?? null;
-        const style = resolveCellStyle(record?.styleId);
+        const baseStyle = resolveCellStyle(record?.styleId);
+        const conditionalStyle = resolveDxfStyle(
+          matchingConditionalFormatForCell(sheet.conditionalFormatting, { sheetId: sheet.id, row, col }, value)?.dxfId,
+        );
+        const style = mergeResolvedCellStyles(baseStyle, conditionalStyle);
         const selected = row >= minSelectedRow && row <= maxSelectedRow && col >= minSelectedCol && col <= maxSelectedCol;
         const span = mergeRange ? mergedCellSize(mergeRange, visibleRowsByNumber, visibleColumnsByNumber, rowLayout, columnLayout) : null;
         const spillSpan = record?.spillRange
@@ -524,13 +559,8 @@ export class WorkbookStore {
       formulaText: this.getActiveRaw(),
       activeCellStyle,
       activeCellStyleId: activeRecord?.styleId,
-      activeDataValidation: activeValidation
-        ? {
-            type: "list",
-            values: activeValidation.values,
-            formula1: activeValidation.rule.formula1,
-          }
-        : undefined,
+      activeDataValidation: activeValidation,
+      activeConditionalFormat,
       activeSheetProtected: Boolean(sheet.sheetProtection?.attributes.sheet === "1"),
       activeComment: this.getCellComment(this.selection.active),
       statusText: this.statusText,
@@ -553,6 +583,12 @@ export class WorkbookStore {
         columnWidth: columnWidth(sheet, activeCol, 1),
         rowHidden: isRowHidden(sheet, activeRow),
         columnHidden: isColumnHidden(sheet, activeCol),
+      },
+      pageSetup: pageSetupSnapshot(sheet),
+      calculation: {
+        mode: this.workbook.calculationSettings.mode,
+        iterative: this.workbook.calculationSettings.iterative,
+        maxIterations: this.workbook.calculationSettings.maxIterations,
       },
       search: {
         query: this.search.query,
@@ -949,28 +985,73 @@ export class WorkbookStore {
   }
 
   setActiveRowHeight(height: number): void {
-    const active = this.selection.active;
-    const sheet = getWorksheet(this.workbook, active.sheetId);
+    this.setRowHeight(this.selection.active.row, height);
+  }
+
+  setRowHeight(row: number, height: number): void {
+    const sheet = getWorksheet(this.workbook, this.selection.active.sheetId);
+    const targetRow = clampInt(row, 1, EXCEL_MAX_ROWS);
     const normalizedHeight = Math.max(4, Math.min(409, Math.round(height)));
-    const existing = sheet.rowMetadata.get(active.row) ?? {};
-    sheet.rowMetadata.set(active.row, {
+    const existing = sheet.rowMetadata.get(targetRow) ?? {};
+    sheet.rowMetadata.set(targetRow, {
       ...existing,
       height: normalizedHeight,
     });
-    this.statusText = `Set row ${active.row} height to ${normalizedHeight}px`;
+    this.statusText = `Set row ${targetRow} height to ${normalizedHeight}px`;
     this.bump();
   }
 
   setActiveColumnWidth(width: number): void {
-    const active = this.selection.active;
-    const sheet = getWorksheet(this.workbook, active.sheetId);
+    this.setColumnWidth(this.selection.active.col, width);
+  }
+
+  setColumnWidth(col: number, width: number): void {
+    const sheet = getWorksheet(this.workbook, this.selection.active.sheetId);
+    const targetCol = clampInt(col, 1, EXCEL_MAX_COLS);
     const normalizedWidth = Math.max(8, Math.min(512, Math.round(width)));
-    const existing = sheet.columnMetadata.get(active.col) ?? {};
-    sheet.columnMetadata.set(active.col, {
+    const existing = sheet.columnMetadata.get(targetCol) ?? {};
+    sheet.columnMetadata.set(targetCol, {
       ...existing,
       width: normalizedWidth,
     });
-    this.statusText = `Set column ${toA1({ row: 1, col: active.col }).replace("1", "")} width to ${normalizedWidth}px`;
+    this.statusText = `Set column ${toA1({ row: 1, col: targetCol }).replace("1", "")} width to ${normalizedWidth}px`;
+    this.bump();
+  }
+
+  setActiveSheetPageOrientation(orientation: "portrait" | "landscape"): void {
+    const sheet = getWorksheet(this.workbook, this.selection.active.sheetId);
+    sheet.pageSetup.pageSetup = {
+      ...sheet.pageSetup.pageSetup,
+      orientation,
+    };
+    this.statusText = `Page orientation set to ${orientation}`;
+    this.bump();
+  }
+
+  setActiveSheetPaperSize(paperSize: "letter" | "a4"): void {
+    const sheet = getWorksheet(this.workbook, this.selection.active.sheetId);
+    sheet.pageSetup.pageSetup = {
+      ...sheet.pageSetup.pageSetup,
+      paperSize: paperSize === "a4" ? "9" : "1",
+    };
+    this.statusText = `Paper size set to ${paperSize === "a4" ? "A4" : "Letter"}`;
+    this.bump();
+  }
+
+  setActiveSheetMarginsPreset(preset: "normal" | "narrow" | "wide"): void {
+    const sheet = getWorksheet(this.workbook, this.selection.active.sheetId);
+    sheet.pageSetup.pageMargins = marginsPresetAttributes(preset);
+    this.statusText = `Margins set to ${preset}`;
+    this.bump();
+  }
+
+  setActiveSheetPrintGridLines(enabled: boolean): void {
+    const sheet = getWorksheet(this.workbook, this.selection.active.sheetId);
+    sheet.pageSetup.printOptions = {
+      ...sheet.pageSetup.printOptions,
+      gridLines: enabled ? "1" : "0",
+    };
+    this.statusText = enabled ? "Print gridlines enabled" : "Print gridlines disabled";
     this.bump();
   }
 
@@ -990,6 +1071,34 @@ export class WorkbookStore {
       sheet.panes.frozenRows === 0 && sheet.panes.frozenCols === 0
         ? "Freeze panes cleared at A1"
         : `Frozen panes above and left of ${toA1(active)}`;
+    this.bump();
+  }
+
+  freezeTopRow(): void {
+    const sheet = getWorksheet(this.workbook, this.selection.active.sheetId);
+    sheet.panes = {
+      frozenRows: 1,
+      frozenCols: 0,
+    };
+    this.viewport = {
+      ...this.viewport,
+      row: Math.max(this.viewport.row, 2),
+    };
+    this.statusText = "Frozen top row";
+    this.bump();
+  }
+
+  freezeFirstColumn(): void {
+    const sheet = getWorksheet(this.workbook, this.selection.active.sheetId);
+    sheet.panes = {
+      frozenRows: 0,
+      frozenCols: 1,
+    };
+    this.viewport = {
+      ...this.viewport,
+      col: Math.max(this.viewport.col, 2),
+    };
+    this.statusText = "Frozen first column";
     this.bump();
   }
 
@@ -1154,6 +1263,50 @@ export class WorkbookStore {
     this.bump();
   }
 
+  unhideHiddenRowsNearActive(): void {
+    const active = this.selection.active;
+    const sheet = getWorksheet(this.workbook, active.sheetId);
+    const rows = this.hiddenRowsAdjacentTo(sheet, active.row);
+    if (rows.length === 0) {
+      this.statusText = `No hidden rows adjacent to row ${active.row}`;
+      this.bump();
+      return;
+    }
+    for (const row of rows) {
+      sheet.hiddenRows.delete(row);
+      const metadata = sheet.rowMetadata.get(row);
+      if (metadata?.hidden) {
+        sheet.rowMetadata.set(row, { ...metadata, hidden: false });
+      }
+    }
+    this.statusText = rows.length === 1 ? `Unhid row ${rows[0]}` : `Unhid ${rows.length} hidden rows near row ${active.row}`;
+    this.bump();
+  }
+
+  unhideHiddenColumnsNearActive(): void {
+    const active = this.selection.active;
+    const sheet = getWorksheet(this.workbook, active.sheetId);
+    const columns = this.hiddenColumnsAdjacentTo(sheet, active.col);
+    if (columns.length === 0) {
+      this.statusText = `No hidden columns adjacent to column ${toA1({ row: 1, col: active.col }).replace("1", "")}`;
+      this.bump();
+      return;
+    }
+    for (const col of columns) {
+      sheet.hiddenColumns.delete(col);
+      const metadata = sheet.columnMetadata.get(col);
+      if (metadata?.hidden) {
+        sheet.columnMetadata.set(col, { ...metadata, hidden: false });
+      }
+    }
+    const activeLabel = toA1({ row: 1, col: active.col }).replace("1", "");
+    this.statusText =
+      columns.length === 1
+        ? `Unhid column ${toA1({ row: 1, col: columns[0] }).replace("1", "")}`
+        : `Unhid ${columns.length} hidden columns near column ${activeLabel}`;
+    this.bump();
+  }
+
   filterActiveColumn(query: string): number {
     const sheet = getWorksheet(this.workbook, this.selection.active.sheetId);
     const normalized = query.trim();
@@ -1216,12 +1369,74 @@ export class WorkbookStore {
     this.bump();
   }
 
+  setActiveCellNumberBetweenValidation(kind: NumberValidationKind, minimum: number, maximum: number): void {
+    const active = this.selection.active;
+    const sheet = getWorksheet(this.workbook, active.sheetId);
+    if (!Number.isFinite(minimum) || !Number.isFinite(maximum)) {
+      this.statusText = "Data validation number bounds are invalid";
+      this.bump();
+      return;
+    }
+    if (minimum > maximum) {
+      this.statusText = "Data validation minimum must be less than or equal to maximum";
+      this.bump();
+      return;
+    }
+    sheet.dataValidation = removeValidationForCell(sheet.dataValidation, active);
+    sheet.dataValidation.push(createNumberBetweenDataValidationRule(active, kind, minimum, maximum));
+    this.statusText = `Data validation ${kind} range set at ${toA1(active)}`;
+    this.bump();
+  }
+
   clearActiveCellDataValidation(): void {
     const active = this.selection.active;
     const sheet = getWorksheet(this.workbook, active.sheetId);
     const before = sheet.dataValidation.length;
     sheet.dataValidation = removeValidationForCell(sheet.dataValidation, active);
     this.statusText = before === sheet.dataValidation.length ? `No data validation at ${toA1(active)}` : `Data validation cleared at ${toA1(active)}`;
+    this.bump();
+  }
+
+  setActiveCellGreaterThanConditionalFormat(threshold: number): void {
+    const active = this.selection.active;
+    if (!Number.isFinite(threshold)) {
+      this.statusText = "Conditional formatting threshold is invalid";
+      this.bump();
+      return;
+    }
+    const sheet = getWorksheet(this.workbook, active.sheetId);
+    const styleResult = appendDifferentialFormat(this.workbook.styles[0]?.sourceXml, {
+      fillColor: "#FFF2CC",
+      textColor: "#7A4D00",
+    });
+    if (this.workbook.styles[0]) {
+      this.workbook.styles[0].sourceXml = styleResult.sourceXml;
+    } else {
+      this.workbook.styles.push({ sourceXml: styleResult.sourceXml });
+    }
+
+    sheet.conditionalFormatting = removeConditionalFormattingForCell(sheet.conditionalFormatting, active);
+    sheet.conditionalFormatting.push(
+      createGreaterThanConditionalFormattingRule(
+        active,
+        threshold,
+        styleResult.dxfId,
+        nextConditionalFormattingPriority(sheet.conditionalFormatting),
+      ),
+    );
+    this.statusText = `Conditional formatting set at ${toA1(active)}`;
+    this.bump();
+  }
+
+  clearActiveCellConditionalFormatting(): void {
+    const active = this.selection.active;
+    const sheet = getWorksheet(this.workbook, active.sheetId);
+    const before = sheet.conditionalFormatting.length;
+    sheet.conditionalFormatting = removeConditionalFormattingForCell(sheet.conditionalFormatting, active);
+    this.statusText =
+      before === sheet.conditionalFormatting.length
+        ? `No conditional formatting at ${toA1(active)}`
+        : `Conditional formatting cleared at ${toA1(active)}`;
     this.bump();
   }
 
@@ -1287,6 +1502,54 @@ export class WorkbookStore {
     this.applyCellNumberFormat(this.selection.active, preset);
   }
 
+  applyActiveCellAlignment(alignment: CellAlignmentDefinition): void {
+    this.applyCellAlignment(this.selection.active, alignment, "Aligned");
+  }
+
+  toggleActiveCellWrapText(): void {
+    const active = this.selection.active;
+    const sheet = getWorksheet(this.workbook, active.sheetId);
+    const record = sheet.cells.get(localCellKey(active.row, active.col));
+    const currentStyle = createCellStyleResolver(this.workbook.styles[0]?.sourceXml)(record?.styleId);
+    this.applyCellAlignment(active, { wrapText: !currentStyle?.wrapText }, currentStyle?.wrapText ? "Disabled wrap text" : "Enabled wrap text");
+  }
+
+  mergeSelectionCenter(): void {
+    const range = normalizeRange(this.selection.active, this.selection.anchor);
+    const sheet = getWorksheet(this.workbook, range.sheetId);
+    if (range.startRow === range.endRow && range.startCol === range.endCol) {
+      this.statusText = "Select at least two cells to merge";
+      this.bump();
+      return;
+    }
+
+    sheet.mergedCells = sheet.mergedCells.filter((existing) => !rangesOverlap(existing, range));
+    sheet.mergedCells.push(range);
+    const anchor = { sheetId: range.sheetId, row: range.startRow, col: range.startCol };
+    this.setCellAlignment(anchor, { horizontal: "center", vertical: "middle" });
+    this.setSelectionAddress(anchor);
+    this.statusText = `Merged and centered ${toA1({ row: range.startRow, col: range.startCol })}:${toA1({ row: range.endRow, col: range.endCol })}`;
+    this.bump();
+  }
+
+  unmergeActiveCell(): void {
+    const active = this.selection.active;
+    const sheet = getWorksheet(this.workbook, active.sheetId);
+    const before = sheet.mergedCells.length;
+    sheet.mergedCells = sheet.mergedCells.filter(
+      (range) =>
+        !(
+          range.sheetId === active.sheetId &&
+          active.row >= range.startRow &&
+          active.row <= range.endRow &&
+          active.col >= range.startCol &&
+          active.col <= range.endCol
+        ),
+    );
+    this.statusText = before === sheet.mergedCells.length ? `No merged range at ${toA1(active)}` : `Unmerged range containing ${toA1(active)}`;
+    this.bump();
+  }
+
   applyCellNumberFormat(address: CellAddress, preset: NumberFormatPreset): void {
     const sheet = getWorksheet(this.workbook, address.sheetId);
     const record = sheet.cells.get(localCellKey(address.row, address.col));
@@ -1307,6 +1570,32 @@ export class WorkbookStore {
     });
     this.statusText = `Applied ${result.preset.label} format at ${toA1(address)}`;
     this.bump();
+  }
+
+  applyCellAlignment(address: CellAddress, alignment: CellAlignmentDefinition, label = "Aligned"): void {
+    this.setCellAlignment(address, alignment);
+    this.statusText = `${label} ${toA1(address)}`;
+    this.bump();
+  }
+
+  private setCellAlignment(address: CellAddress, alignment: CellAlignmentDefinition): void {
+    const sheet = getWorksheet(this.workbook, address.sheetId);
+    const record = sheet.cells.get(localCellKey(address.row, address.col));
+    const result = appendAlignmentStyle(this.workbook.styles[0]?.sourceXml, record?.styleId, alignment);
+    if (this.workbook.styles[0]) {
+      this.workbook.styles[0].sourceXml = result.sourceXml;
+    } else {
+      this.workbook.styles.push({ sourceXml: result.sourceXml });
+    }
+
+    const signal = this.ensureSignal(address);
+    const raw = record?.raw ?? signal.getRaw();
+    const value = record?.value ?? signal.get();
+    upsertCellRecord(this.workbook, address, raw, value, record?.version ?? signal.version, {
+      spillParent: record?.spillParent,
+      spillRange: record?.spillRange,
+      styleId: result.styleId,
+    });
   }
 
   getCellComment(address: CellAddress): CellComment | undefined {
@@ -1404,6 +1693,15 @@ export class WorkbookStore {
     }
     this.recalculateDirty();
     this.statusText = "Workbook recalculated";
+    this.bump();
+  }
+
+  setCalculationMode(mode: WorkbookModel["calculationSettings"]["mode"]): void {
+    this.workbook.calculationSettings.mode = mode;
+    if (mode !== "manual") {
+      this.recalculateDirty();
+    }
+    this.statusText = `Calculation mode set to ${mode}`;
     this.bump();
   }
 
@@ -1582,6 +1880,36 @@ export class WorkbookStore {
       }
     }
     return clampInt(col, 1, EXCEL_MAX_COLS);
+  }
+
+  private hiddenRowsAdjacentTo(sheet: WorkbookModel["worksheets"][number], row: number): number[] {
+    const filteredRows = this.filteredRows.get(sheet.id) ?? new Set<number>();
+    const rows: number[] = [];
+    const isLayoutHidden = (candidate: number) => isRowHidden(sheet, candidate) && !filteredRows.has(candidate);
+    for (let next = row - 1; next >= 1 && isRowHidden(sheet, next); next -= 1) {
+      if (isLayoutHidden(next)) {
+        rows.push(next);
+      }
+    }
+    rows.reverse();
+    for (let next = row + 1; next <= EXCEL_MAX_ROWS && isRowHidden(sheet, next); next += 1) {
+      if (isLayoutHidden(next)) {
+        rows.push(next);
+      }
+    }
+    return rows;
+  }
+
+  private hiddenColumnsAdjacentTo(sheet: WorkbookModel["worksheets"][number], col: number): number[] {
+    const columns: number[] = [];
+    for (let next = col - 1; next >= 1 && isColumnHidden(sheet, next); next -= 1) {
+      columns.push(next);
+    }
+    columns.reverse();
+    for (let next = col + 1; next <= EXCEL_MAX_COLS && isColumnHidden(sheet, next); next += 1) {
+      columns.push(next);
+    }
+    return columns;
   }
 
   private getUsedRange(sheet: WorkbookModel["worksheets"][number]): CellRange | null {
@@ -2024,6 +2352,54 @@ function normalizeFormulaArray(value: FormulaArray): FormulaArray {
 
 function sameAddress(left: CellAddress, right: CellAddress): boolean {
   return left.sheetId === right.sheetId && left.row === right.row && left.col === right.col;
+}
+
+function rangesOverlap(left: CellRange, right: CellRange): boolean {
+  return (
+    left.sheetId === right.sheetId &&
+    left.startRow <= right.endRow &&
+    left.endRow >= right.startRow &&
+    left.startCol <= right.endCol &&
+    left.endCol >= right.startCol
+  );
+}
+
+function pageSetupSnapshot(sheet: WorkbookModel["worksheets"][number]): WorkbookSnapshot["pageSetup"] {
+  return {
+    orientation: sheet.pageSetup.pageSetup.orientation === "landscape" ? "landscape" : "portrait",
+    paperSize: sheet.pageSetup.pageSetup.paperSize === "9" ? "a4" : "letter",
+    margins: marginsPresetName(sheet.pageSetup.pageMargins),
+    printGridLines: truthyXml(sheet.pageSetup.printOptions.gridLines),
+  };
+}
+
+function marginsPresetAttributes(preset: "normal" | "narrow" | "wide"): Record<string, string> {
+  if (preset === "narrow") {
+    return { left: "0.25", right: "0.25", top: "0.75", bottom: "0.75", header: "0.3", footer: "0.3" };
+  }
+  if (preset === "wide") {
+    return { left: "1", right: "1", top: "1", bottom: "1", header: "0.5", footer: "0.5" };
+  }
+  return { left: "0.7", right: "0.7", top: "0.75", bottom: "0.75", header: "0.3", footer: "0.3" };
+}
+
+function marginsPresetName(attributes: Record<string, string>): "normal" | "narrow" | "wide" | "custom" {
+  for (const preset of ["normal", "narrow", "wide"] as const) {
+    if (sameAttributes(attributes, marginsPresetAttributes(preset))) {
+      return preset;
+    }
+  }
+  return Object.keys(attributes).length === 0 ? "normal" : "custom";
+}
+
+function sameAttributes(left: Record<string, string>, right: Record<string, string>): boolean {
+  const leftEntries = Object.entries(left).filter(([, value]) => value !== "");
+  const rightEntries = Object.entries(right).filter(([, value]) => value !== "");
+  return leftEntries.length === rightEntries.length && rightEntries.every(([key, value]) => left[key] === value);
+}
+
+function truthyXml(value: string | undefined): boolean {
+  return value === "1" || value === "true";
 }
 
 function normalizeSearchText(value: string, options: SearchOptions): string {

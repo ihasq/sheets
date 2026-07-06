@@ -162,7 +162,7 @@ export type WorksheetModel = {
   drawings: unknown[];
   comments: CellComment[];
   preservedRelationships: OpenXmlRelationship[];
-  pageSetup: Record<string, unknown>;
+  pageSetup: WorksheetPageSetup;
 };
 
 export type OpenXmlRelationship = {
@@ -178,6 +178,12 @@ export type WorkbookStyleSheet = {
 
 export type OpenXmlProtection = {
   attributes: Record<string, string>;
+};
+
+export type WorksheetPageSetup = {
+  printOptions: Record<string, string>;
+  pageMargins: Record<string, string>;
+  pageSetup: Record<string, string>;
 };
 
 export type DefinedNameTarget = CellRange | string;

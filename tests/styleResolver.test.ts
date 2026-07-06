@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { appendNumberFormatStyle } from "../src/model/styleEditing";
-import { createCellStyleResolver, formatCellDisplay, parseStylesheet } from "../src/model/styleResolver";
+import { appendAlignmentStyle, appendDifferentialFormat, appendNumberFormatStyle } from "../src/model/styleEditing";
+import { createCellStyleResolver, createDifferentialStyleResolver, formatCellDisplay, parseStylesheet } from "../src/model/styleResolver";
 
 const stylesheetXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
@@ -24,7 +24,7 @@ const stylesheetXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
   <numFmts count="1">
     <numFmt numFmtId="165" formatCode="$#,##0.00"/>
   </numFmts>
-  <cellXfs count="7">
+  <cellXfs count="8">
     <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
     <xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/>
     <xf numFmtId="0" fontId="1" fillId="1" borderId="0" xfId="0" applyFont="1" applyFill="1"/>
@@ -32,6 +32,7 @@ const stylesheetXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
     <xf numFmtId="14" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>
     <xf numFmtId="165" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>
     <xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1"/>
+    <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>
   </cellXfs>
 </styleSheet>`;
 
@@ -69,6 +70,11 @@ describe("styleResolver", () => {
           top: { color: "#156082", style: "medium", width: 2 },
         },
       },
+      {
+        horizontalAlign: "center",
+        verticalAlign: "middle",
+        wrapText: true,
+      },
     ]);
   });
 
@@ -100,7 +106,7 @@ describe("styleResolver", () => {
     const result = appendNumberFormatStyle(stylesheetXml, "2", "percent");
     const appendedStyle = createCellStyleResolver(result.sourceXml)(result.styleId);
 
-    expect(result.styleId).toBe("7");
+    expect(result.styleId).toBe("8");
     expect(appendedStyle).toEqual({
       fillColor: "#FFF2CC",
       fontStyle: "italic",
@@ -111,6 +117,18 @@ describe("styleResolver", () => {
     });
   });
 
+  it("appends alignment styles and resolves SVG alignment hints", () => {
+    const result = appendAlignmentStyle(undefined, undefined, { horizontal: "center", vertical: "middle", wrapText: true });
+    const resolve = createCellStyleResolver(result.sourceXml);
+
+    expect(result.styleId).toBe("1");
+    expect(resolve(result.styleId)).toEqual({
+      horizontalAlign: "center",
+      verticalAlign: "middle",
+      wrapText: true,
+    });
+  });
+
   it("creates a default stylesheet when applying a format to an unstyled workbook", () => {
     const result = appendNumberFormatStyle(undefined, undefined, "currency");
     const resolve = createCellStyleResolver(result.sourceXml);
@@ -118,5 +136,16 @@ describe("styleResolver", () => {
     expect(result.styleId).toBe("1");
     expect(resolve(result.styleId)?.numberFormat).toBe('_("$"* #,##0.00_);_("$"* (#,##0.00);_("$"* "-"??_);_(@_)');
     expect(formatCellDisplay(1234.5, resolve(result.styleId))).toBe("$1,234.50");
+  });
+
+  it("appends and resolves differential formats for conditional formatting", () => {
+    const result = appendDifferentialFormat(undefined, { fillColor: "#FFF2CC", textColor: "#7A4D00" });
+    const resolve = createDifferentialStyleResolver(result.sourceXml);
+
+    expect(result.dxfId).toBe("0");
+    expect(resolve(result.dxfId)).toEqual({
+      fillColor: "#FFF2CC",
+      textColor: "#7A4D00",
+    });
   });
 });

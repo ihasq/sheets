@@ -6,6 +6,31 @@ export type ListValidationSummary = {
   values: string[];
 };
 
+export type NumberValidationKind = "decimal" | "whole";
+
+export type NumberValidationSummary = {
+  rule: DataValidationRule;
+  kind: NumberValidationKind;
+  operator: "between";
+  minimum: number;
+  maximum: number;
+};
+
+export type DataValidationSummary =
+  | {
+      type: "list";
+      values: string[];
+      formula1?: string;
+    }
+  | {
+      type: NumberValidationKind;
+      operator: "between";
+      minimum: number;
+      maximum: number;
+      formula1?: string;
+      formula2?: string;
+    };
+
 export type ValidationResult = {
   valid: boolean;
   message?: string;
@@ -25,6 +50,26 @@ export function createListDataValidationRule(address: CellAddress, values: strin
   };
 }
 
+export function createNumberBetweenDataValidationRule(
+  address: CellAddress,
+  kind: NumberValidationKind,
+  minimum: number,
+  maximum: number,
+): DataValidationRule {
+  return {
+    ranges: [{ sheetId: address.sheetId, startRow: address.row, startCol: address.col, endRow: address.row, endCol: address.col }],
+    attributes: {
+      type: kind,
+      operator: "between",
+      allowBlank: "1",
+      showErrorMessage: "1",
+      errorStyle: "stop",
+    },
+    formula1: trimNumber(minimum),
+    formula2: trimNumber(maximum),
+  };
+}
+
 export function listValidationForCell(rules: DataValidationRule[], address: CellAddress): ListValidationSummary | undefined {
   const rule = rules.find((candidate) => candidate.attributes.type === "list" && ruleContainsCell(candidate, address));
   if (!rule) {
@@ -36,9 +81,69 @@ export function listValidationForCell(rules: DataValidationRule[], address: Cell
   };
 }
 
+export function numberValidationForCell(rules: DataValidationRule[], address: CellAddress): NumberValidationSummary | undefined {
+  const rule = rules.find(
+    (candidate) =>
+      (candidate.attributes.type === "decimal" || candidate.attributes.type === "whole") &&
+      candidate.attributes.operator === "between" &&
+      ruleContainsCell(candidate, address),
+  );
+  if (!rule) {
+    return undefined;
+  }
+  const minimum = Number(rule.formula1);
+  const maximum = Number(rule.formula2);
+  if (!Number.isFinite(minimum) || !Number.isFinite(maximum)) {
+    return undefined;
+  }
+  return {
+    rule,
+    kind: rule.attributes.type === "whole" ? "whole" : "decimal",
+    operator: "between",
+    minimum,
+    maximum,
+  };
+}
+
+export function validationSummaryForCell(rules: DataValidationRule[], address: CellAddress): DataValidationSummary | undefined {
+  const listValidation = listValidationForCell(rules, address);
+  if (listValidation) {
+    return {
+      type: "list",
+      values: listValidation.values,
+      formula1: listValidation.rule.formula1,
+    };
+  }
+  const numberValidation = numberValidationForCell(rules, address);
+  if (numberValidation) {
+    return {
+      type: numberValidation.kind,
+      operator: numberValidation.operator,
+      minimum: numberValidation.minimum,
+      maximum: numberValidation.maximum,
+      formula1: numberValidation.rule.formula1,
+      formula2: numberValidation.rule.formula2,
+    };
+  }
+  return undefined;
+}
+
 export function validateCellInput(rules: DataValidationRule[], address: CellAddress, raw: string): ValidationResult {
   const listValidation = listValidationForCell(rules, address);
-  if (!listValidation || raw === "") {
+  if (listValidation) {
+    return validateListInput(listValidation, address, raw);
+  }
+
+  const numberValidation = numberValidationForCell(rules, address);
+  if (numberValidation) {
+    return validateNumberInput(numberValidation, address, raw);
+  }
+
+  return { valid: true };
+}
+
+function validateListInput(listValidation: ListValidationSummary, address: CellAddress, raw: string): ValidationResult {
+  if (raw === "") {
     return { valid: true };
   }
   if (listValidation.values.length === 0) {
@@ -51,6 +156,23 @@ export function validateCellInput(rules: DataValidationRule[], address: CellAddr
     valid: false,
     rule: listValidation.rule,
     message: `Invalid value for ${toA1(address)}. Choose: ${listValidation.values.join(", ")}`,
+  };
+}
+
+function validateNumberInput(numberValidation: NumberValidationSummary, address: CellAddress, raw: string): ValidationResult {
+  if (raw === "") {
+    return { valid: true };
+  }
+  const value = Number(raw);
+  const integerValid = numberValidation.kind !== "whole" || Number.isInteger(value);
+  if (Number.isFinite(value) && integerValid && value >= numberValidation.minimum && value <= numberValidation.maximum) {
+    return { valid: true, rule: numberValidation.rule };
+  }
+  const label = numberValidation.kind === "whole" ? "whole number" : "decimal";
+  return {
+    valid: false,
+    rule: numberValidation.rule,
+    message: `Invalid value for ${toA1(address)}. Enter a ${label} between ${trimNumber(numberValidation.minimum)} and ${trimNumber(numberValidation.maximum)}`,
   };
 }
 
@@ -75,6 +197,10 @@ export function parseListFormula(formula: string): string[] {
 
 function quoteListFormula(values: string[]): string {
   return `"${values.map((value) => value.replace(/"/g, '""')).join(",")}"`;
+}
+
+function trimNumber(value: number): string {
+  return Number(value.toFixed(12)).toString();
 }
 
 function ruleContainsCell(rule: DataValidationRule, address: CellAddress): boolean {

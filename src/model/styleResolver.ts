@@ -7,6 +7,9 @@ export type ResolvedCellStyle = {
   fontStyle?: "italic";
   textDecoration?: "underline";
   numberFormat?: string;
+  horizontalAlign?: "left" | "center" | "right";
+  verticalAlign?: "top" | "middle" | "bottom";
+  wrapText?: boolean;
   border?: ResolvedCellBorder;
 };
 
@@ -90,21 +93,40 @@ export function createCellStyleResolver(sourceXml?: string): (styleId?: string) 
   };
 }
 
+export function createDifferentialStyleResolver(sourceXml?: string): (dxfId?: string) => ResolvedCellStyle | undefined {
+  const differentialStyles = parseDifferentialStylesheet(sourceXml);
+  return (dxfId?: string) => {
+    if (!dxfId) {
+      return undefined;
+    }
+    const index = Number(dxfId);
+    if (!Number.isInteger(index) || index < 0) {
+      return undefined;
+    }
+    return differentialStyles[index];
+  };
+}
+
+export function mergeResolvedCellStyles(...styles: (ResolvedCellStyle | undefined)[]): ResolvedCellStyle | undefined {
+  const merged: ResolvedCellStyle = {};
+  for (const style of styles) {
+    if (!style) {
+      continue;
+    }
+    const border = style.border ? { ...merged.border, ...style.border } : merged.border;
+    Object.assign(merged, style);
+    if (border) {
+      merged.border = border;
+    }
+  }
+  return Object.keys(merged).length > 0 ? merged : undefined;
+}
+
 export function parseStylesheet(sourceXml?: string): ResolvedCellStyle[] {
   if (!sourceXml) {
     return [];
   }
-  let doc: Document;
-  try {
-    doc = new DOMParser().parseFromString(sourceXml, "application/xml");
-  } catch {
-    return [];
-  }
-  if (doc.getElementsByTagName("parsererror").length > 0) {
-    return [];
-  }
-
-  const styleSheet = doc.documentElement.localName === "styleSheet" ? doc.documentElement : firstDescendant(doc, "styleSheet");
+  const styleSheet = parseStylesheetRoot(sourceXml);
   if (!styleSheet) {
     return [];
   }
@@ -122,8 +144,33 @@ export function parseStylesheet(sourceXml?: string): ResolvedCellStyle[] {
     return compactStyle({
       ...(fillId !== undefined ? fills[fillId] : undefined),
       ...(fontId !== undefined ? fonts[fontId] : undefined),
+      ...parseAlignment(firstChild(xf, "alignment")),
       border: borderId !== undefined ? borders[borderId] : undefined,
       numberFormat,
+    });
+  });
+}
+
+export function parseDifferentialStylesheet(sourceXml?: string): ResolvedCellStyle[] {
+  if (!sourceXml) {
+    return [];
+  }
+  const styleSheet = parseStylesheetRoot(sourceXml);
+  if (!styleSheet) {
+    return [];
+  }
+
+  return children(firstChild(styleSheet, "dxfs"), "dxf").map((dxf) => {
+    const font = firstChild(dxf, "font");
+    const fill = firstChild(dxf, "fill");
+    const border = firstChild(dxf, "border");
+    const numFmt = firstChild(dxf, "numFmt");
+    return compactStyle({
+      ...(fill ? parseFill(fill) : undefined),
+      ...(font ? parseFont(font) : undefined),
+      ...parseAlignment(firstChild(dxf, "alignment")),
+      border: border ? parseBorder(border) : undefined,
+      numberFormat: numFmt?.getAttribute("formatCode") ?? undefined,
     });
   });
 }
@@ -196,6 +243,19 @@ function parseBorder(border: Element): ResolvedCellBorder | undefined {
   return Object.keys(result).length > 0 ? result : undefined;
 }
 
+function parseAlignment(alignment?: Element): Pick<ResolvedCellStyle, "horizontalAlign" | "verticalAlign" | "wrapText"> {
+  if (!alignment) {
+    return {};
+  }
+  const horizontal = alignment.getAttribute("horizontal");
+  const vertical = alignment.getAttribute("vertical");
+  return compactStyle({
+    horizontalAlign: horizontal === "center" || horizontal === "right" || horizontal === "left" ? horizontal : undefined,
+    verticalAlign: vertical === "top" ? "top" : vertical === "bottom" ? "bottom" : vertical === "center" ? "middle" : undefined,
+    wrapText: truthyXml(alignment.getAttribute("wrapText")) ? true : undefined,
+  });
+}
+
 function parseNumberFormats(styleSheet: Element): Map<string, string> {
   const formats = new Map(builtInNumberFormats);
   for (const numFmt of children(firstChild(styleSheet, "numFmts"), "numFmt")) {
@@ -206,6 +266,23 @@ function parseNumberFormats(styleSheet: Element): Map<string, string> {
     }
   }
   return formats;
+}
+
+function truthyXml(value: string | null): boolean {
+  return value === "1" || value === "true";
+}
+
+function parseStylesheetRoot(sourceXml: string): Element | undefined {
+  let doc: Document;
+  try {
+    doc = new DOMParser().parseFromString(sourceXml, "application/xml");
+  } catch {
+    return undefined;
+  }
+  if (doc.getElementsByTagName("parsererror").length > 0) {
+    return undefined;
+  }
+  return doc.documentElement.localName === "styleSheet" ? doc.documentElement : firstDescendant(doc, "styleSheet");
 }
 
 function colorToCss(color?: Element | null): string | undefined {

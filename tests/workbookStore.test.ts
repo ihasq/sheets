@@ -59,6 +59,124 @@ describe("WorkbookStore", () => {
     expect(snapshot.freezePane).toEqual({ frozenRows: 2, frozenCols: 1, x: 144, y: 92 });
   });
 
+  it("freezes the top row and first column through view shortcuts", () => {
+    const store = new WorkbookStore(createWorkbook());
+
+    store.freezeTopRow();
+    expect(store.getSnapshot().freezePane).toEqual({ frozenRows: 1, frozenCols: 0, x: 48, y: 52 });
+    expect(store.getSnapshot().statusText).toBe("Frozen top row");
+
+    store.freezeFirstColumn();
+    expect(store.getSnapshot().freezePane).toEqual({ frozenRows: 0, frozenCols: 1, x: 144, y: 28 });
+    expect(store.getSnapshot().statusText).toBe("Frozen first column");
+  });
+
+  it("resizes explicit rows and columns without changing the active cell", () => {
+    const store = new WorkbookStore(createWorkbook());
+
+    store.setColumnWidth(3, 132);
+    store.setRowHeight(4, 46);
+
+    const snapshot = store.getSnapshot();
+    expect(snapshot.selection.active).toMatchObject({ row: 1, col: 1 });
+    expect(snapshot.columnHeaders.find((column) => column.col === 3)?.width).toBe(132);
+    expect(snapshot.rowHeaders.find((row) => row.row === 4)?.height).toBe(46);
+    expect(snapshot.statusText).toBe("Set row 4 height to 46px");
+  });
+
+  it("unhides hidden rows and columns adjacent to the active header", () => {
+    const store = new WorkbookStore(createWorkbook());
+    const sheet = getWorksheet(store.getWorkbook());
+
+    store.selectColumn(2);
+    store.hideActiveColumn();
+    expect(sheet.hiddenColumns.has(2)).toBe(true);
+    expect(store.getSnapshot().selection.active.col).toBe(3);
+
+    store.unhideHiddenColumnsNearActive();
+    expect(sheet.hiddenColumns.has(2)).toBe(false);
+    expect(sheet.columnMetadata.get(2)?.hidden).toBe(false);
+    expect(store.getSnapshot().statusText).toBe("Unhid column B");
+
+    store.selectRow(2);
+    store.hideActiveRow();
+    expect(sheet.hiddenRows.has(2)).toBe(true);
+    expect(store.getSnapshot().selection.active.row).toBe(3);
+
+    store.unhideHiddenRowsNearActive();
+    expect(sheet.hiddenRows.has(2)).toBe(false);
+    expect(sheet.rowMetadata.get(2)?.hidden).toBe(false);
+    expect(store.getSnapshot().statusText).toBe("Unhid row 2");
+  });
+
+  it("merges the selection and centers the merge anchor", () => {
+    const store = new WorkbookStore(createWorkbook());
+    const sheet = getWorksheet(store.getWorkbook());
+
+    store.selectCell({ sheetId: sheet.id, row: 1, col: 2 });
+    store.setActiveRaw("Merged header");
+    store.moveSelection(0, 1, true);
+    store.mergeSelectionCenter();
+
+    const snapshot = store.getSnapshot();
+    const merged = snapshot.visibleCells.find((cell) => cell.a1 === "B1");
+
+    expect(sheet.mergedCells).toEqual([{ sheetId: sheet.id, startRow: 1, startCol: 2, endRow: 1, endCol: 3 }]);
+    expect(merged?.merged).toBe(true);
+    expect(merged?.width).toBe(192);
+    expect(merged?.style?.horizontalAlign).toBe("center");
+    expect(merged?.style?.verticalAlign).toBe("middle");
+
+    store.unmergeActiveCell();
+    expect(sheet.mergedCells).toEqual([]);
+  });
+
+  it("updates active-sheet page setup settings", () => {
+    const store = new WorkbookStore(createWorkbook());
+    const sheet = getWorksheet(store.getWorkbook());
+
+    store.setActiveSheetPageOrientation("landscape");
+    store.setActiveSheetPaperSize("a4");
+    store.setActiveSheetMarginsPreset("narrow");
+    store.setActiveSheetPrintGridLines(true);
+
+    expect(store.getSnapshot().pageSetup).toEqual({
+      orientation: "landscape",
+      paperSize: "a4",
+      margins: "narrow",
+      printGridLines: true,
+    });
+    expect(sheet.pageSetup).toEqual({
+      printOptions: { gridLines: "1" },
+      pageMargins: { left: "0.25", right: "0.25", top: "0.75", bottom: "0.75", header: "0.3", footer: "0.3" },
+      pageSetup: { orientation: "landscape", paperSize: "9" },
+    });
+  });
+
+  it("enforces decimal data validation set through the active cell", () => {
+    const store = new WorkbookStore(createWorkbook());
+    const sheet = getWorksheet(store.getWorkbook());
+    store.selectCell({ sheetId: sheet.id, row: 4, col: 4 });
+
+    store.setActiveCellNumberBetweenValidation("decimal", 0, 1);
+
+    expect(store.getSnapshot().activeDataValidation).toEqual({
+      type: "decimal",
+      operator: "between",
+      minimum: 0,
+      maximum: 1,
+      formula1: "0",
+      formula2: "1",
+    });
+
+    store.setActiveRaw("0.5");
+    expect(store.getSnapshot().formulaText).toBe("0.5");
+
+    store.setActiveRaw("2");
+    expect(store.getSnapshot().formulaText).toBe("0.5");
+    expect(store.getSnapshot().statusText).toBe("Invalid value for D4. Enter a decimal between 0 and 1");
+  });
+
   it("stores active-cell comments and exposes SVG comment indicators", () => {
     const store = new WorkbookStore(createWorkbook());
     const sheetId = store.getWorkbook().activeSheetId;
@@ -224,6 +342,26 @@ describe("WorkbookStore", () => {
 
     store.recalculateAll();
     expect(store.getCellValue({ sheetId, row: 70, col: 2 })).toBe(10);
+    expect(store.getSnapshot().diagnostics.dirtyCells).toBe(0);
+  });
+
+  it("switches calculation mode and recalculates dirty formulas when returning to automatic", () => {
+    const store = new WorkbookStore(createWorkbook());
+    const sheetId = store.getWorkbook().activeSheetId;
+
+    store.setCellRaw({ sheetId, row: 71, col: 1 }, "2");
+    store.setCellRaw({ sheetId, row: 71, col: 2 }, "=A71*2");
+    expect(store.getCellValue({ sheetId, row: 71, col: 2 })).toBe(4);
+
+    store.setCalculationMode("manual");
+    store.setCellRaw({ sheetId, row: 71, col: 1 }, "8");
+    expect(store.getCellValue({ sheetId, row: 71, col: 2 })).toBe(4);
+    expect(store.getSnapshot().calculation.mode).toBe("manual");
+    expect(store.getSnapshot().diagnostics.dirtyCells).toBeGreaterThan(0);
+
+    store.setCalculationMode("automatic");
+    expect(store.getCellValue({ sheetId, row: 71, col: 2 })).toBe(16);
+    expect(store.getSnapshot().calculation.mode).toBe("automatic");
     expect(store.getSnapshot().diagnostics.dirtyCells).toBe(0);
   });
 

@@ -7,10 +7,33 @@ type Props = {
   snapshot: WorkbookSnapshot;
 };
 
-type ContextMenuState = {
+type ContextMenuState =
+  | {
+      kind: "cell";
+      x: number;
+      y: number;
+      cell: VisibleCellSnapshot;
+    }
+  | {
+      kind: "row";
+      x: number;
+      y: number;
+      row: number;
+    }
+  | {
+      kind: "column";
+      x: number;
+      y: number;
+      col: number;
+      label: string;
+    };
+
+type TextPosition = {
   x: number;
   y: number;
-  cell: VisibleCellSnapshot;
+  anchor: "start" | "middle" | "end";
+  lines: string[];
+  lineHeight: number;
 };
 
 const HEADER_WIDTH = 48;
@@ -32,6 +55,73 @@ function textStyle(cell: VisibleCellSnapshot): CSSProperties | undefined {
     fontStyle: cell.style.fontStyle,
     textDecoration: cell.style.textDecoration,
   };
+}
+
+function textPosition(cell: VisibleCellSnapshot): TextPosition {
+  const horizontal = cell.style?.horizontalAlign;
+  const vertical = cell.style?.verticalAlign;
+  const paddingX = 7;
+  const lineHeight = 14;
+  const lines = wrappedTextLines(cell, lineHeight);
+  const textHeight = Math.max(1, lines.length) * lineHeight;
+  const anchor = horizontal === "center" ? "middle" : horizontal === "right" ? "end" : "start";
+  const x = horizontal === "center" ? cell.x + cell.width / 2 : horizontal === "right" ? cell.x + cell.width - paddingX : cell.x + paddingX;
+  const y =
+    vertical === "top"
+      ? cell.y + 15
+      : vertical === "bottom"
+        ? cell.y + cell.height - Math.max(4, textHeight - lineHeight + 5)
+        : cell.y + cell.height / 2 - textHeight / 2 + lineHeight - 3;
+  return { x, y, anchor, lines, lineHeight };
+}
+
+function wrappedTextLines(cell: VisibleCellSnapshot, lineHeight: number): string[] {
+  if (!cell.text) {
+    return [];
+  }
+  if (!cell.style?.wrapText) {
+    return [cell.text];
+  }
+  const maxChars = Math.max(1, Math.floor((cell.width - 14) / 7));
+  const maxLines = Math.max(1, Math.floor((cell.height - 6) / lineHeight));
+  const words = cell.text.split(/(\s+)/).filter((part) => part.length > 0);
+  const lines: string[] = [];
+  let current = "";
+  for (const word of words) {
+    if (/^\s+$/.test(word)) {
+      if (current && current.length < maxChars) {
+        current += " ";
+      }
+      continue;
+    }
+    if (!current) {
+      current = word;
+      while (current.length > maxChars) {
+        lines.push(current.slice(0, maxChars));
+        current = current.slice(maxChars);
+      }
+      continue;
+    }
+    if (current.length + word.length <= maxChars) {
+      current += word;
+    } else {
+      lines.push(current.trimEnd());
+      current = word;
+      while (current.length > maxChars) {
+        lines.push(current.slice(0, maxChars));
+        current = current.slice(maxChars);
+      }
+    }
+  }
+  if (current) {
+    lines.push(current.trimEnd());
+  }
+  if (lines.length <= maxLines) {
+    return lines;
+  }
+  const visible = lines.slice(0, maxLines);
+  visible[visible.length - 1] = `${visible[visible.length - 1].slice(0, Math.max(0, maxChars - 3))}...`;
+  return visible;
 }
 
 function borderLineStyle(border: ResolvedBorderStyle): CSSProperties {
@@ -90,6 +180,7 @@ export function SpreadsheetViewport({ snapshot }: Props) {
     scrollerRef.current?.focus();
     workbookStore.selectCell(cell.address);
     setContextMenu({
+      kind: "cell",
       x: Math.min(event.clientX, window.innerWidth - 220),
       y: Math.min(event.clientY, window.innerHeight - 310),
       cell,
@@ -97,11 +188,92 @@ export function SpreadsheetViewport({ snapshot }: Props) {
   }
 
   function runContextMenuAction(action: () => void) {
-    if (contextMenu) {
+    if (contextMenu?.kind === "cell") {
       workbookStore.selectCell(contextMenu.cell.address);
     }
     action();
     setContextMenu(null);
+  }
+
+  function openColumnHeaderMenu(event: React.MouseEvent<SVGGElement>, column: WorkbookSnapshot["columnHeaders"][number]) {
+    event.preventDefault();
+    event.stopPropagation();
+    scrollerRef.current?.focus();
+    workbookStore.selectColumn(column.col);
+    setContextMenu({
+      kind: "column",
+      x: Math.min(event.clientX, window.innerWidth - 220),
+      y: Math.min(event.clientY, window.innerHeight - 220),
+      col: column.col,
+      label: column.label,
+    });
+  }
+
+  function openRowHeaderMenu(event: React.MouseEvent<SVGGElement>, row: WorkbookSnapshot["rowHeaders"][number]) {
+    event.preventDefault();
+    event.stopPropagation();
+    scrollerRef.current?.focus();
+    workbookStore.selectRow(row.row);
+    setContextMenu({
+      kind: "row",
+      x: Math.min(event.clientX, window.innerWidth - 220),
+      y: Math.min(event.clientY, window.innerHeight - 220),
+      row: row.row,
+    });
+  }
+
+  function startColumnResize(event: React.MouseEvent<SVGRectElement>, column: WorkbookSnapshot["columnHeaders"][number]) {
+    event.preventDefault();
+    event.stopPropagation();
+    setContextMenu(null);
+    scrollerRef.current?.focus();
+    const zoom = snapshot.viewport.zoom;
+    const startX = event.clientX;
+    const startWidth = column.width / zoom;
+    const previousCursor = document.body.style.cursor;
+    const previousUserSelect = document.body.style.userSelect;
+    document.body.style.cursor = "col-resize";
+    document.body.style.userSelect = "none";
+
+    const resize = (clientX: number) => {
+      workbookStore.setColumnWidth(column.col, startWidth + (clientX - startX) / zoom);
+    };
+    const onMove = (moveEvent: MouseEvent) => resize(moveEvent.clientX);
+    const onUp = (upEvent: MouseEvent) => {
+      resize(upEvent.clientX);
+      window.removeEventListener("mousemove", onMove);
+      document.body.style.cursor = previousCursor;
+      document.body.style.userSelect = previousUserSelect;
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp, { once: true });
+  }
+
+  function startRowResize(event: React.MouseEvent<SVGRectElement>, row: WorkbookSnapshot["rowHeaders"][number]) {
+    event.preventDefault();
+    event.stopPropagation();
+    setContextMenu(null);
+    scrollerRef.current?.focus();
+    const zoom = snapshot.viewport.zoom;
+    const startY = event.clientY;
+    const startHeight = row.height / zoom;
+    const previousCursor = document.body.style.cursor;
+    const previousUserSelect = document.body.style.userSelect;
+    document.body.style.cursor = "row-resize";
+    document.body.style.userSelect = "none";
+
+    const resize = (clientY: number) => {
+      workbookStore.setRowHeight(row.row, startHeight + (clientY - startY) / zoom);
+    };
+    const onMove = (moveEvent: MouseEvent) => resize(moveEvent.clientY);
+    const onUp = (upEvent: MouseEvent) => {
+      resize(upEvent.clientY);
+      window.removeEventListener("mousemove", onMove);
+      document.body.style.cursor = previousCursor;
+      document.body.style.userSelect = previousUserSelect;
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp, { once: true });
   }
 
   function writeClipboard(event: React.ClipboardEvent<HTMLDivElement>) {
@@ -227,7 +399,7 @@ export function SpreadsheetViewport({ snapshot }: Props) {
 
             <g className="columnHeaders">
               {snapshot.columnHeaders.map((column) => (
-                <g key={column.col} className="selectableHeader" onClick={() => workbookStore.selectColumn(column.col)}>
+                <g key={column.col} className="selectableHeader" onClick={() => workbookStore.selectColumn(column.col)} onContextMenu={(event) => openColumnHeaderMenu(event, column)}>
                   <rect className={column.selected ? "headerCell selectedHeader" : "headerCell"} x={column.x} y={0} width={column.width} height={HEADER_HEIGHT} />
                   <text x={column.x + column.width / 2} y={18} textAnchor="middle">
                     {column.label}
@@ -235,15 +407,43 @@ export function SpreadsheetViewport({ snapshot }: Props) {
                 </g>
               ))}
             </g>
+            <g className="columnResizeHandles">
+              {snapshot.columnHeaders.map((column) => (
+                <rect
+                  key={column.col}
+                  className="columnResizeHandle"
+                  x={column.x + column.width - 3}
+                  y={0}
+                  width={6}
+                  height={HEADER_HEIGHT}
+                  onMouseDown={(event) => startColumnResize(event, column)}
+                  onClick={(event) => event.stopPropagation()}
+                />
+              ))}
+            </g>
 
             <g className="rowHeaders">
               {snapshot.rowHeaders.map((row) => (
-                <g key={row.row} className="selectableHeader" onClick={() => workbookStore.selectRow(row.row)}>
+                <g key={row.row} className="selectableHeader" onClick={() => workbookStore.selectRow(row.row)} onContextMenu={(event) => openRowHeaderMenu(event, row)}>
                   <rect className={row.selected ? "headerCell selectedHeader" : "headerCell"} x={0} y={row.y} width={HEADER_WIDTH} height={row.height} />
                   <text x={HEADER_WIDTH - 8} y={row.y + row.height / 2 + 4} textAnchor="end">
                     {row.row}
                   </text>
                 </g>
+              ))}
+            </g>
+            <g className="rowResizeHandles">
+              {snapshot.rowHeaders.map((row) => (
+                <rect
+                  key={row.row}
+                  className="rowResizeHandle"
+                  x={0}
+                  y={row.y + row.height - 3}
+                  width={HEADER_WIDTH}
+                  height={6}
+                  onMouseDown={(event) => startRowResize(event, row)}
+                  onClick={(event) => event.stopPropagation()}
+                />
               ))}
             </g>
 
@@ -277,9 +477,18 @@ export function SpreadsheetViewport({ snapshot }: Props) {
                   {cell.comment ? <polygon className="commentIndicator" points={`${cell.x + cell.width - 8},${cell.y + 1} ${cell.x + cell.width - 1},${cell.y + 1} ${cell.x + cell.width - 1},${cell.y + 8}`} /> : null}
                   {cell.formula ? <polygon className="formulaIndicator" points={`${cell.x + cell.width - 16},${cell.y + 1} ${cell.x + cell.width - 9},${cell.y + 1} ${cell.x + cell.width - 9},${cell.y + 8}`} /> : null}
                   {cell.text ? (
-                    <text className="cellText" x={cell.x + 7} y={cell.y + cell.height / 2 + 4} style={textStyle(cell)}>
-                      {cell.text}
-                    </text>
+                    (() => {
+                      const position = textPosition(cell);
+                      return (
+                        <text className="cellText" x={position.x} y={position.y} textAnchor={position.anchor} style={textStyle(cell)}>
+                          {position.lines.map((line, index) => (
+                            <tspan key={`${cell.a1}-${index}`} x={position.x} dy={index === 0 ? 0 : position.lineHeight}>
+                              {line}
+                            </tspan>
+                          ))}
+                        </text>
+                      );
+                    })()
                   ) : null}
                   {cell.active ? <rect className="activeCell" x={cell.x + 1} y={cell.y + 1} width={cell.width - 2} height={cell.height - 2} /> : null}
                 </g>
@@ -346,7 +555,7 @@ export function SpreadsheetViewport({ snapshot }: Props) {
             />
           ) : null}
 
-          {contextMenu ? (
+          {contextMenu?.kind === "cell" ? (
             <div
               className="cellContextMenu"
               role="menu"
@@ -377,6 +586,58 @@ export function SpreadsheetViewport({ snapshot }: Props) {
               </button>
               <button type="button" role="menuitem" onClick={() => runContextMenuAction(() => workbookStore.unfreezePanes())}>
                 Unfreeze panes
+              </button>
+            </div>
+          ) : null}
+
+          {contextMenu?.kind === "column" ? (
+            <div
+              className="cellContextMenu"
+              role="menu"
+              aria-label={`Column menu for ${contextMenu.label}`}
+              style={{ left: contextMenu.x, top: contextMenu.y }}
+              onMouseDown={(event) => event.stopPropagation()}
+            >
+              <button type="button" role="menuitem" onClick={() => runContextMenuAction(() => workbookStore.insertActiveColumn())}>
+                Insert column
+              </button>
+              <button type="button" role="menuitem" onClick={() => runContextMenuAction(() => workbookStore.deleteActiveColumn())}>
+                Delete column
+              </button>
+              <button type="button" role="menuitem" onClick={() => runContextMenuAction(() => workbookStore.hideActiveColumn())}>
+                Hide column
+              </button>
+              <button type="button" role="menuitem" onClick={() => runContextMenuAction(() => workbookStore.unhideHiddenColumnsNearActive())}>
+                Unhide hidden columns
+              </button>
+              <button type="button" role="menuitem" onClick={() => runContextMenuAction(() => workbookStore.unhideAllRowsAndColumns())}>
+                Unhide all
+              </button>
+            </div>
+          ) : null}
+
+          {contextMenu?.kind === "row" ? (
+            <div
+              className="cellContextMenu"
+              role="menu"
+              aria-label={`Row menu for ${contextMenu.row}`}
+              style={{ left: contextMenu.x, top: contextMenu.y }}
+              onMouseDown={(event) => event.stopPropagation()}
+            >
+              <button type="button" role="menuitem" onClick={() => runContextMenuAction(() => workbookStore.insertActiveRow())}>
+                Insert row
+              </button>
+              <button type="button" role="menuitem" onClick={() => runContextMenuAction(() => workbookStore.deleteActiveRow())}>
+                Delete row
+              </button>
+              <button type="button" role="menuitem" onClick={() => runContextMenuAction(() => workbookStore.hideActiveRow())}>
+                Hide row
+              </button>
+              <button type="button" role="menuitem" onClick={() => runContextMenuAction(() => workbookStore.unhideHiddenRowsNearActive())}>
+                Unhide hidden rows
+              </button>
+              <button type="button" role="menuitem" onClick={() => runContextMenuAction(() => workbookStore.unhideAllRowsAndColumns())}>
+                Unhide all
               </button>
             </div>
           ) : null}

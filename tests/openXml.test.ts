@@ -206,6 +206,11 @@ describe("Open XML workbook IO", () => {
         formula2: "1",
       },
     );
+    sheet.pageSetup = {
+      printOptions: { gridLines: "1" },
+      pageMargins: { left: "0.25", right: "0.25", top: "0.75", bottom: "0.75", header: "0.3", footer: "0.3" },
+      pageSetup: { orientation: "landscape", paperSize: "9" },
+    };
     sheet.panes = { frozenRows: 2, frozenCols: 1 };
     upsertCellRecord(workbook, { sheetId: sheet.id, row: 1, col: 1 }, "Merged", "Merged", 1);
 
@@ -216,6 +221,9 @@ describe("Open XML workbook IO", () => {
     expect(sheetXml).toContain('<conditionalFormatting pivot="0" sqref="B2:B6">');
     expect(sheetXml).toContain("<formula1>&quot;Open,Closed&quot;</formula1>");
     expect(sheetXml).toContain("<formula2>1</formula2>");
+    expect(sheetXml).toContain('<printOptions gridLines="1"/>');
+    expect(sheetXml).toContain('<pageMargins bottom="0.75" footer="0.3" header="0.3" left="0.25" right="0.25" top="0.75"/>');
+    expect(sheetXml).toContain('<pageSetup orientation="landscape" paperSize="9"/>');
 
     const parsed = await workbookFromXlsx(await zip.generateAsync({ type: "arraybuffer" }), "layout.xlsx");
     const parsedSheet = getWorksheet(parsed);
@@ -256,7 +264,27 @@ describe("Open XML workbook IO", () => {
         formula2: "1",
       },
     ]);
+    expect(parsedSheet.pageSetup).toEqual({
+      printOptions: { gridLines: "1" },
+      pageMargins: { bottom: "0.75", footer: "0.3", header: "0.3", left: "0.25", right: "0.25", top: "0.75" },
+      pageSetup: { orientation: "landscape", paperSize: "9" },
+    });
     expect(parsedSheet.panes).toEqual({ frozenRows: 2, frozenCols: 1 });
+  });
+
+  it("writes Excel-compatible active panes for one-axis freeze shortcuts", async () => {
+    const workbook = createWorkbook("FreezeShortcuts");
+    const sheet = getWorksheet(workbook);
+
+    sheet.panes = { frozenRows: 1, frozenCols: 0 };
+    let zip = await JSZip.loadAsync(await blobToArrayBuffer(await workbookToXlsx(workbook)));
+    let sheetXml = await zip.file("xl/worksheets/sheet1.xml")?.async("text");
+    expect(sheetXml).toContain('<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/>');
+
+    sheet.panes = { frozenRows: 0, frozenCols: 1 };
+    zip = await JSZip.loadAsync(await blobToArrayBuffer(await workbookToXlsx(workbook)));
+    sheetXml = await zip.file("xl/worksheets/sheet1.xml")?.async("text");
+    expect(sheetXml).toContain('<pane xSplit="1" topLeftCell="B1" activePane="topRight" state="frozen"/>');
   });
 
   it("round-trips worksheet note comments through SpreadsheetML comment parts", async () => {

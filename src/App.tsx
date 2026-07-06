@@ -41,8 +41,13 @@ import {
   SaveRegular,
   SearchRegular,
   TableRegular,
+  TableCellsMergeRegular,
   TextFontRegular,
+  TextAlignCenterRegular,
+  TextAlignLeftRegular,
+  TextAlignRightRegular,
   TextNumberFormatRegular,
+  SquareTextArrowRepeatAllRegular,
   WindowRegular,
   WindowTextRegular,
   ZoomInRegular,
@@ -301,8 +306,13 @@ export function App() {
   const [ribbonTab, setRibbonTab] = useState<RibbonTabKey>("home");
   const [formatDialogOpen, setFormatDialogOpen] = useState(false);
   const [validationDialogOpen, setValidationDialogOpen] = useState(false);
+  const [conditionalDialogOpen, setConditionalDialogOpen] = useState(false);
   const [numberFormatDraft, setNumberFormatDraft] = useState<NumberFormatPreset>("general");
+  const [validationTypeDraft, setValidationTypeDraft] = useState<"list" | "decimal" | "whole">("list");
   const [validationListDraft, setValidationListDraft] = useState("Open,Closed");
+  const [validationMinimumDraft, setValidationMinimumDraft] = useState("0");
+  const [validationMaximumDraft, setValidationMaximumDraft] = useState("1");
+  const [conditionalThresholdDraft, setConditionalThresholdDraft] = useState("1000");
   const [formulaDraft, setFormulaDraft] = useState(snapshot.formulaText);
   const [commentDraft, setCommentDraft] = useState(snapshot.activeComment?.text ?? "");
   const [findDraft, setFindDraft] = useState(snapshot.search.query);
@@ -344,9 +354,19 @@ export function App() {
 
   useEffect(() => {
     if (validationDialogOpen) {
-      setValidationListDraft(snapshot.activeDataValidation?.values.join(", ") || "Open,Closed");
+      const activeValidation = snapshot.activeDataValidation;
+      setValidationTypeDraft(activeValidation?.type ?? "list");
+      setValidationListDraft(activeValidation?.type === "list" ? activeValidation.values.join(", ") : "Open,Closed");
+      setValidationMinimumDraft(activeValidation?.type === "decimal" || activeValidation?.type === "whole" ? String(activeValidation.minimum) : "0");
+      setValidationMaximumDraft(activeValidation?.type === "decimal" || activeValidation?.type === "whole" ? String(activeValidation.maximum) : "1");
     }
-  }, [snapshot.activeDataValidation?.values, validationDialogOpen]);
+  }, [snapshot.activeDataValidation, validationDialogOpen]);
+
+  useEffect(() => {
+    if (conditionalDialogOpen) {
+      setConditionalThresholdDraft(snapshot.activeConditionalFormat?.formula ?? "1000");
+    }
+  }, [conditionalDialogOpen, snapshot.activeConditionalFormat?.formula]);
 
   const macroManifest = useMemo<MacroManifest>(
     () => ({
@@ -476,18 +496,46 @@ export async function run(api) {
   }
 
   function openDataValidationDialog() {
-    setValidationListDraft(snapshot.activeDataValidation?.values.join(", ") || "Open,Closed");
+    const activeValidation = snapshot.activeDataValidation;
+    setValidationTypeDraft(activeValidation?.type ?? "list");
+    setValidationListDraft(activeValidation?.type === "list" ? activeValidation.values.join(", ") : "Open,Closed");
+    setValidationMinimumDraft(activeValidation?.type === "decimal" || activeValidation?.type === "whole" ? String(activeValidation.minimum) : "0");
+    setValidationMaximumDraft(activeValidation?.type === "decimal" || activeValidation?.type === "whole" ? String(activeValidation.maximum) : "1");
     setValidationDialogOpen(true);
   }
 
   function applyDataValidation() {
-    workbookStore.setActiveCellListValidation(validationListDraft.split(","));
+    if (validationTypeDraft === "list") {
+      workbookStore.setActiveCellListValidation(validationListDraft.split(","));
+    } else {
+      workbookStore.setActiveCellNumberBetweenValidation(validationTypeDraft, Number(validationMinimumDraft), Number(validationMaximumDraft));
+    }
     setValidationDialogOpen(false);
   }
 
   function clearDataValidation() {
     workbookStore.clearActiveCellDataValidation();
     setValidationDialogOpen(false);
+  }
+
+  function openConditionalFormattingDialog() {
+    setConditionalThresholdDraft(snapshot.activeConditionalFormat?.formula ?? "1000");
+    setConditionalDialogOpen(true);
+  }
+
+  function applyConditionalFormatting() {
+    const threshold = Number(conditionalThresholdDraft);
+    if (!Number.isFinite(threshold)) {
+      workbookStore.setStatus("Conditional formatting threshold is invalid");
+      return;
+    }
+    workbookStore.setActiveCellGreaterThanConditionalFormat(threshold);
+    setConditionalDialogOpen(false);
+  }
+
+  function clearConditionalFormatting() {
+    workbookStore.clearActiveCellConditionalFormatting();
+    setConditionalDialogOpen(false);
   }
 
   const searchPosition = snapshot.search.count > 0 ? `${snapshot.search.activeIndex + 1} of ${snapshot.search.count}` : "0 matches";
@@ -566,6 +614,58 @@ export async function run(api) {
         return (
           <>
             {ribbonGroup(
+              "Page Setup",
+              <div className={styles.ribbonFields}>
+                <Select
+                  size="small"
+                  aria-label="Page orientation"
+                  value={snapshot.pageSetup.orientation}
+                  onChange={(event) => workbookStore.setActiveSheetPageOrientation(event.currentTarget.value as "portrait" | "landscape")}
+                >
+                  <option value="portrait">Portrait</option>
+                  <option value="landscape">Landscape</option>
+                </Select>
+                <Select
+                  size="small"
+                  aria-label="Paper size"
+                  value={snapshot.pageSetup.paperSize}
+                  onChange={(event) => workbookStore.setActiveSheetPaperSize(event.currentTarget.value as "letter" | "a4")}
+                >
+                  <option value="letter">Letter</option>
+                  <option value="a4">A4</option>
+                </Select>
+                <Select
+                  size="small"
+                  aria-label="Page margins"
+                  value={snapshot.pageSetup.margins}
+                  onChange={(event) => {
+                    const value = event.currentTarget.value;
+                    if (value === "normal" || value === "narrow" || value === "wide") {
+                      workbookStore.setActiveSheetMarginsPreset(value);
+                    }
+                  }}
+                >
+                  <option value="normal">Normal margins</option>
+                  <option value="narrow">Narrow margins</option>
+                  <option value="wide">Wide margins</option>
+                  <option value="custom" disabled>
+                    Custom margins
+                  </option>
+                </Select>
+              </div>,
+            )}
+            {ribbonGroup(
+              "Sheet Options",
+              <Button
+                className={styles.ribbonLargeButton}
+                appearance={snapshot.pageSetup.printGridLines ? "primary" : "subtle"}
+                icon={<DocumentTableRegular />}
+                onClick={() => workbookStore.setActiveSheetPrintGridLines(!snapshot.pageSetup.printGridLines)}
+              >
+                Print gridlines
+              </Button>,
+            )}
+            {ribbonGroup(
               "Cell Size",
               <div className={styles.ribbonFields}>
                 <Input
@@ -616,9 +716,27 @@ export async function run(api) {
             )}
             {ribbonGroup(
               "Calculation",
-              <Button className={styles.ribbonLargeButton} appearance="subtle" icon={<CalculatorRegular />} onClick={() => dispatchCommand("calc.recalculate")}>
-                Calculate
-              </Button>,
+              <>
+                <Button className={styles.ribbonLargeButton} appearance="subtle" icon={<CalculatorRegular />} onClick={() => dispatchCommand("calc.recalculate")}>
+                  Calculate
+                </Button>
+                <div className={styles.ribbonFields}>
+                  <Select
+                    size="small"
+                    aria-label="Calculation mode"
+                    value={snapshot.calculation.mode}
+                    onChange={(event) =>
+                      workbookStore.setCalculationMode(event.currentTarget.value as typeof snapshot.calculation.mode)
+                    }
+                  >
+                    <option value="automatic">Automatic</option>
+                    <option value="manual">Manual</option>
+                  </Select>
+                  <div className={styles.searchSummary}>
+                    {snapshot.diagnostics.dirtyCells.toLocaleString()} dirty cells
+                  </div>
+                </div>
+              </>,
             )}
           </>
         );
@@ -728,6 +846,12 @@ export async function run(api) {
                 <Button size="small" appearance="subtle" icon={<WindowTextRegular />} onClick={() => workbookStore.freezePanesAtSelection()}>
                   Freeze panes
                 </Button>
+                <Button size="small" appearance="subtle" onClick={() => workbookStore.freezeTopRow()}>
+                  Freeze top row
+                </Button>
+                <Button size="small" appearance="subtle" onClick={() => workbookStore.freezeFirstColumn()}>
+                  Freeze first column
+                </Button>
                 <Button size="small" appearance="subtle" onClick={() => workbookStore.unfreezePanes()}>
                   Unfreeze panes
                 </Button>
@@ -787,6 +911,57 @@ export async function run(api) {
               "Number",
               <Button className={styles.ribbonLargeButton} appearance="subtle" icon={<TextNumberFormatRegular />} onClick={openFormatDialog}>
                 Format cells
+              </Button>,
+            )}
+            {ribbonGroup(
+              "Alignment",
+              <div className={styles.ribbonStack}>
+                <div className={styles.buttonRow}>
+                  <Tooltip content="Align left" relationship="label">
+                    <Button
+                      size="small"
+                      appearance="subtle"
+                      icon={<TextAlignLeftRegular />}
+                      aria-label="Align left"
+                      onClick={() => workbookStore.applyActiveCellAlignment({ horizontal: "left" })}
+                    />
+                  </Tooltip>
+                  <Tooltip content="Center" relationship="label">
+                    <Button
+                      size="small"
+                      appearance="subtle"
+                      icon={<TextAlignCenterRegular />}
+                      aria-label="Center align"
+                      onClick={() => workbookStore.applyActiveCellAlignment({ horizontal: "center" })}
+                    />
+                  </Tooltip>
+                  <Tooltip content="Align right" relationship="label">
+                    <Button
+                      size="small"
+                      appearance="subtle"
+                      icon={<TextAlignRightRegular />}
+                      aria-label="Align right"
+                      onClick={() => workbookStore.applyActiveCellAlignment({ horizontal: "right" })}
+                    />
+                  </Tooltip>
+                </div>
+                <div className={styles.buttonRow}>
+                  <Button size="small" appearance="subtle" icon={<SquareTextArrowRepeatAllRegular />} onClick={() => workbookStore.toggleActiveCellWrapText()}>
+                    Wrap text
+                  </Button>
+                  <Button size="small" appearance="subtle" icon={<TableCellsMergeRegular />} onClick={() => workbookStore.mergeSelectionCenter()}>
+                    Merge & Center
+                  </Button>
+                  <Button size="small" appearance="subtle" onClick={() => workbookStore.unmergeActiveCell()}>
+                    Unmerge
+                  </Button>
+                </div>
+              </div>,
+            )}
+            {ribbonGroup(
+              "Styles",
+              <Button className={styles.ribbonLargeButton} appearance="subtle" icon={<TextNumberFormatRegular />} onClick={openConditionalFormattingDialog}>
+                Conditional formatting
               </Button>,
             )}
             {ribbonGroup(
@@ -1184,16 +1359,54 @@ export async function run(api) {
                   <strong>{toA1(snapshot.selection.active)}</strong>
                   <span>Type</span>
                   <strong>{snapshot.activeDataValidation?.type ?? "None"}</strong>
-                  <span>Values</span>
-                  <strong>{snapshot.activeDataValidation?.values.join(", ") || "None"}</strong>
+                  <span>Rule</span>
+                  <strong>
+                    {snapshot.activeDataValidation?.type === "list"
+                      ? snapshot.activeDataValidation.values.join(", ")
+                      : snapshot.activeDataValidation?.type === "decimal" || snapshot.activeDataValidation?.type === "whole"
+                        ? `${snapshot.activeDataValidation.minimum} to ${snapshot.activeDataValidation.maximum}`
+                        : "None"}
+                  </strong>
                 </div>
-                <Field label="List values">
-                  <Input
-                    aria-label="Validation list values"
-                    value={validationListDraft}
-                    onChange={(_, data) => setValidationListDraft(data.value)}
-                  />
+                <Field label="Allow">
+                  <Select
+                    aria-label="Validation type"
+                    value={validationTypeDraft}
+                    onChange={(event) => setValidationTypeDraft(event.currentTarget.value as "list" | "decimal" | "whole")}
+                  >
+                    <option value="list">List</option>
+                    <option value="decimal">Decimal</option>
+                    <option value="whole">Whole number</option>
+                  </Select>
                 </Field>
+                {validationTypeDraft === "list" ? (
+                  <Field label="List values">
+                    <Input
+                      aria-label="Validation list values"
+                      value={validationListDraft}
+                      onChange={(_, data) => setValidationListDraft(data.value)}
+                    />
+                  </Field>
+                ) : (
+                  <>
+                    <Field label="Minimum">
+                      <Input
+                        aria-label="Validation minimum"
+                        inputMode="decimal"
+                        value={validationMinimumDraft}
+                        onChange={(_, data) => setValidationMinimumDraft(data.value)}
+                      />
+                    </Field>
+                    <Field label="Maximum">
+                      <Input
+                        aria-label="Validation maximum"
+                        inputMode="decimal"
+                        value={validationMaximumDraft}
+                        onChange={(_, data) => setValidationMaximumDraft(data.value)}
+                      />
+                    </Field>
+                  </>
+                )}
               </DialogContent>
               <DialogActions>
                 <Button appearance="primary" onClick={applyDataValidation}>
@@ -1203,6 +1416,43 @@ export async function run(api) {
                   Clear validation
                 </Button>
                 <Button appearance="subtle" onClick={() => setValidationDialogOpen(false)}>
+                  Cancel
+                </Button>
+              </DialogActions>
+            </DialogBody>
+          </DialogSurface>
+        </Dialog>
+
+        <Dialog open={conditionalDialogOpen} onOpenChange={(_, data) => setConditionalDialogOpen(data.open)}>
+          <DialogSurface aria-label="Conditional Formatting dialog">
+            <DialogBody>
+              <DialogTitle>Conditional Formatting</DialogTitle>
+              <DialogContent className={styles.formatDialogContent}>
+                <div className={styles.formatSummary}>
+                  <span>Cell</span>
+                  <strong>{toA1(snapshot.selection.active)}</strong>
+                  <span>Rule</span>
+                  <strong>{snapshot.activeConditionalFormat ? "Greater than" : "None"}</strong>
+                  <span>Threshold</span>
+                  <strong>{snapshot.activeConditionalFormat?.formula ?? "None"}</strong>
+                </div>
+                <Field label="Greater than">
+                  <Input
+                    aria-label="Conditional greater than value"
+                    inputMode="decimal"
+                    value={conditionalThresholdDraft}
+                    onChange={(_, data) => setConditionalThresholdDraft(data.value)}
+                  />
+                </Field>
+              </DialogContent>
+              <DialogActions>
+                <Button appearance="primary" onClick={applyConditionalFormatting}>
+                  Apply conditional formatting
+                </Button>
+                <Button appearance="secondary" onClick={clearConditionalFormatting}>
+                  Clear conditional formatting
+                </Button>
+                <Button appearance="subtle" onClick={() => setConditionalDialogOpen(false)}>
                   Cancel
                 </Button>
               </DialogActions>

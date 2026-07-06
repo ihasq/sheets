@@ -103,6 +103,20 @@ textarea {
   fill: #e0f0e7;
 }
 
+.columnResizeHandle,
+.rowResizeHandle {
+  fill: transparent;
+  pointer-events: all;
+}
+
+.columnResizeHandle {
+  cursor: col-resize;
+}
+
+.rowResizeHandle {
+  cursor: row-resize;
+}
+
 .columnHeaders text,
 .rowHeaders text {
   fill: #334155;

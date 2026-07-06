@@ -25,7 +25,11 @@ export function createWorksheet(id: string, name: string): WorksheetModel {
     drawings: [],
     comments: [],
     preservedRelationships: [],
-    pageSetup: {},
+    pageSetup: {
+      printOptions: {},
+      pageMargins: {},
+      pageSetup: {},
+    },
   };
 }
 

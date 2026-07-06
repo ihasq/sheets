@@ -453,6 +453,15 @@ function applySheetMetadata(sheetXml: string, sheet: WorksheetModel): void {
   const sheetProtection = elements(doc, "sheetProtection")[0];
   sheet.sheetProtection = sheetProtection ? { attributes: elementAttributes(sheetProtection) } : null;
 
+  const printOptions = elements(doc, "printOptions")[0];
+  const pageMargins = elements(doc, "pageMargins")[0];
+  const pageSetup = elements(doc, "pageSetup")[0];
+  sheet.pageSetup = {
+    printOptions: printOptions ? elementAttributes(printOptions) : {},
+    pageMargins: pageMargins ? elementAttributes(pageMargins) : {},
+    pageSetup: pageSetup ? elementAttributes(pageSetup) : {},
+  };
+
   const pane = elements(doc, "pane")[0];
   if (pane) {
     const state = pane.getAttribute("state");
@@ -978,12 +987,19 @@ function sheetViewsXml(sheet: WorksheetModel): string {
     frozenCols > 0 ? `xSplit="${frozenCols}"` : "",
     frozenRows > 0 ? `ySplit="${frozenRows}"` : "",
     `topLeftCell="${topLeftCell}"`,
-    "activePane=\"bottomRight\"",
+    `activePane="${paneNameForFrozenSplit(frozenRows, frozenCols)}"`,
     "state=\"frozen\"",
   ]
     .filter(Boolean)
     .join(" ");
   return `<sheetViews><sheetView workbookViewId="0"><pane ${paneAttrs}/></sheetView></sheetViews>`;
+}
+
+function paneNameForFrozenSplit(frozenRows: number, frozenCols: number): "bottomRight" | "bottomLeft" | "topRight" {
+  if (frozenRows > 0 && frozenCols > 0) {
+    return "bottomRight";
+  }
+  return frozenRows > 0 ? "bottomLeft" : "topRight";
 }
 
 function columnMetadataXml(sheet: WorksheetModel): string {
@@ -1094,6 +1110,14 @@ function conditionalFormattingXml(rules: ConditionalFormattingRule[]): string {
     .join("");
 }
 
+function worksheetPageSetupXml(sheet: WorksheetModel): string {
+  const printOptions =
+    Object.keys(sheet.pageSetup.printOptions).length > 0 ? `<printOptions${xmlAttributes(sheet.pageSetup.printOptions)}/>` : "";
+  const pageMargins = Object.keys(sheet.pageSetup.pageMargins).length > 0 ? `<pageMargins${xmlAttributes(sheet.pageSetup.pageMargins)}/>` : "";
+  const pageSetup = Object.keys(sheet.pageSetup.pageSetup).length > 0 ? `<pageSetup${xmlAttributes(sheet.pageSetup.pageSetup)}/>` : "";
+  return `${printOptions}${pageMargins}${pageSetup}`;
+}
+
 function xmlAttributes(attributes: Record<string, string>): string {
   return Object.entries(attributes)
     .filter(([, value]) => value !== "")
@@ -1116,6 +1140,7 @@ function sheetXml(sheet: WorksheetModel, rows: Map<number, string[]>): string {
   const autoFilterXml = sheet.autoFilters.length > 0 ? sheet.autoFilters.map((filter) => `<autoFilter ref="${rangeRef(filter.range)}"/>`).join("") : "";
   const conditionalFormatting = conditionalFormattingXml(sheet.conditionalFormatting);
   const validationXml = dataValidationsXml(sheet.dataValidation);
+  const pageSetup = worksheetPageSetupXml(sheet);
   const tableParts = tablePartsXml(sheet);
 
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -1130,6 +1155,7 @@ function sheetXml(sheet: WorksheetModel, rows: Map<number, string[]>): string {
   ${autoFilterXml}
   ${conditionalFormatting}
   ${validationXml}
+  ${pageSetup}
   ${tableParts}
 </worksheet>`;
 }
