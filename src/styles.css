@@ -1,0 +1,216 @@
+:root {
+  font-family:
+    Aptos,
+    Calibri,
+    Arial,
+    system-ui,
+    sans-serif;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  overflow: hidden;
+}
+
+button,
+input,
+textarea {
+  font: inherit;
+}
+
+.sheetSurface {
+  min-width: 0;
+  min-height: 0;
+  display: grid;
+  grid-template-rows: 1fr auto;
+  background: #f8fafc;
+}
+
+.sheetScroller {
+  position: relative;
+  overflow: auto;
+  min-height: 0;
+  outline: none;
+  background:
+    linear-gradient(90deg, rgba(226, 232, 240, 0.65) 1px, transparent 1px),
+    linear-gradient(rgba(226, 232, 240, 0.65) 1px, transparent 1px),
+    #ffffff;
+  background-size: 96px 24px;
+}
+
+.sheetScroller:focus-visible {
+  box-shadow: inset 0 0 0 2px #0f6cbd;
+}
+
+.sheetViewportLayer {
+  position: sticky;
+  top: 0;
+  left: 0;
+  z-index: 1;
+  width: max-content;
+  height: 0;
+  overflow: visible;
+}
+
+.sheetScrollExtent {
+  position: relative;
+  z-index: 0;
+}
+
+.sheetSvg {
+  display: block;
+  pointer-events: auto;
+  user-select: none;
+  background: #ffffff;
+  box-shadow: 0 1px 0 #d1d5db;
+}
+
+.gridBackground {
+  fill: #ffffff;
+}
+
+.cornerHeader,
+.headerCell {
+  fill: #eef2f7;
+  stroke: #cbd5e1;
+  stroke-width: 1;
+}
+
+.selectedHeader {
+  fill: #d7ebe1;
+}
+
+.columnHeaders text,
+.rowHeaders text {
+  fill: #334155;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.cellFill {
+  fill: #ffffff;
+}
+
+.selectedCell {
+  fill: #edf7f2;
+}
+
+.cellBorder {
+  fill: transparent;
+  stroke: #e5e7eb;
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+
+.mergedCell {
+  stroke: #94a3b8;
+}
+
+.cellText {
+  fill: #111827;
+  font-size: 12px;
+  dominant-baseline: middle;
+  pointer-events: none;
+}
+
+.formulaIndicator {
+  fill: #c98a00;
+}
+
+.commentIndicator {
+  fill: #d13438;
+}
+
+.activeCell {
+  fill: transparent;
+  stroke: #107c41;
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
+}
+
+.fillHandle {
+  fill: #107c41;
+  stroke: #ffffff;
+  stroke-width: 1;
+}
+
+.freezeLine {
+  stroke: #475569;
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
+}
+
+.spillRange {
+  fill: transparent;
+  stroke: #7c3aed;
+  stroke-dasharray: 5 4;
+  stroke-width: 1.5;
+}
+
+.cellEditor {
+  position: absolute;
+  z-index: 5;
+  resize: none;
+  border: 2px solid #107c41;
+  background: #ffffff;
+  color: #111827;
+  padding: 3px 6px;
+  outline: none;
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.18);
+}
+
+.ariaGrid {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+.sheetTabs {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  height: 34px;
+  padding: 4px 8px;
+  border-top: 1px solid #d1d5db;
+  background: #f1f5f9;
+}
+
+.sheetTab {
+  min-width: 92px;
+  height: 26px;
+  border: 1px solid #cbd5e1;
+  border-bottom-color: #9ca3af;
+  background: #ffffff;
+  color: #111827;
+  border-radius: 6px 6px 0 0;
+  cursor: pointer;
+}
+
+.sheetTab.active {
+  border-top: 2px solid #107c41;
+  color: #0f5132;
+  font-weight: 600;
+}
+
+@media (max-width: 900px) {
+  .sheetSurface {
+    grid-column: 1 / -1;
+  }
+}
